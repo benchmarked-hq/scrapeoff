@@ -1,4 +1,4 @@
-# scrapeoff
+<h1><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/logo-64.svg" width="48" alt="scrapeoff logo"> scrapeoff</h1>
 
 **Put your scrapers in a scrapeoff.**
 
@@ -7,7 +7,7 @@ scrapeoff runs several scrapers on the same inputs and measures them the same wa
 It writes a report with a fixed schema, an A–F grade per scraper and a README badge, and it fails CI when a scraper gets worse.
 A scraper is any program that prints JSON, or an actor on Apify.
 
-![A scrapeoff report: three scrapers side by side with grade, coverage, good rows, fields, stability and cost](https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-light.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.png" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
 
 ## Install
 
@@ -116,6 +116,8 @@ limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/d
 
 The grade is about quality only. The price sits next to it, never inside it.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/faceoff-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/faceoff-light.png" alt="The face-off: our jobs actor A 93.7 against the most used rival A 93.9, same jobs, 0 differences"></picture>
+
 ```
 quality = 0.45 × good rows + 0.35 × fields filled + 0.20 × stability      (each 0–100)
 score   = coverage × quality / 100
@@ -137,12 +139,14 @@ when the test did not finish.
   Not part of the grade: a majority is not the truth.
 - **Speed**: total run time and inputs resolved per minute. **Cost**: per 1,000 resolved inputs.
 
+Fake rows, caught as they stream past (224 of 225 on a set built after the rules were frozen, 1 false alarm in 4,145 real rows):
+
+<picture><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/stream-dark.png" alt="99.6% of fake rows caught: a stream of real and fake rows passes a scanner beam"></picture>
+
 The exact rules: [docs/measures.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md). How two values are compared (number tolerance, currencies,
 tracking parameters in URLs, dates): [docs/agreement.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/agreement.md).
 
 ## Badges
-
-![Two scrapeoff badges: grade, coverage, cost per 1,000 and sample size](https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badges-light.png)
 
 Each scraper gets a badge like `scrapeoff · app-page | A · 100% covered · n=40`. The cost appears on it only when it was
 billed by a platform (Apify), never when it was declared.
