@@ -46,6 +46,15 @@ It prints `ok: lookup-api A; app-page A` and exits 0; a scraper below B would pr
 Your own scrapers: `scrapeoff init --from sample.json` reads the output of one of them (JSON or JSONL) and writes a
 starting `scrapeoff.toml` with the fields, their types and a key. Add your inputs and a second scraper, then run.
 
+## At scale
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared in 28 minutes with 1.2 GB of memory; official API B 89.41, 96.7% covered; Algolia B 83.54, 88.8% covered"></picture>
+
+A real run on 9 Dec 2026: the official Hacker News API against the Algolia search API, the same 100,000 post ids,
+twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other; new in 0.1.1,
+`parallel = 2` in `[bench]` starts them at the same time.
+The search API missed 11,225 posts; of the 177,548 posts both returned, 64 have a different author and 2 a different title.
+
 ## The config file
 
 ```toml
@@ -89,7 +98,7 @@ map = { app_id = "appId", title = "title", rating = "rating.value" }
 | `[[scraper]]` | `name`, then `command` (+ `output_file`) or `apify` (+ `input`, `memory_mb`, `build`); `input_field`, `map`, `rows`, `cost` |
 
 Placeholders: `{input}` (one run per input), `{inputs:list}` (a real list in an Apify input), `{inputs:count}`,
-`{inputs:lines}` (one argument, the inputs joined by newlines): the last three mean one run for all inputs, which then
+`{inputs:lines}` (one argument, the inputs joined by newlines), `{inputs:file}` (path of a temp file, one input per line, for command scrapers with thousands of inputs): the last four mean one run for all inputs, which then
 needs `input_field`. A field you leave out of `map` is read under its own name. A wrong key, type or placeholder stops the run before any scraper starts. Every key, its default and its
 limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md).
 

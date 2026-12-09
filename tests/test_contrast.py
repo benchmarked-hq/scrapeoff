@@ -38,16 +38,24 @@ def rep(name="ours", usd=0.3, letter="A"):
 class Contrast(unittest.TestCase):
     def test_page_text_pairs(self):
         for style in page_vars():
-            self.assertEqual(set(style), {"fg", "bg", "mu", "hd", "wf", "wb"})
-            # body text, muted text, table head (fg on head), muted on head, warning box
-            for fg, bg in [("fg", "bg"), ("mu", "bg"), ("fg", "hd"), ("mu", "hd"), ("wf", "wb")]:
+            self.assertEqual(set(style), {"fg", "bg", "mu", "hd", "wf", "wb", "card", "rule", "acc", "trk", "bad"})
+            # body, muted, card text, chips (hd), accent wordmark, bad-value text, warning box
+            for fg, bg in [("fg", "bg"), ("mu", "bg"), ("fg", "hd"), ("mu", "hd"), ("wf", "wb"), ("fg", "card"),
+                           ("mu", "card"), ("acc", "bg"), ("acc", "card"), ("bad", "hd"), ("bad", "card")]:
                 self.assertGreaterEqual(ratio(style[fg], style[bg]), 4.5, (fg, bg, style))
+
+    def test_grade_tile_letters(self):
+        for letter, color in badge.COLORS.items():
+            # the letter on the dark scoreboard tile (both halves), the ungraded dash too
+            for tile in (html.TILE_TOP, "#1C2026"):
+                self.assertGreaterEqual(ratio(html.on_dark(color), tile), 4.5, letter)
+        self.assertGreaterEqual(ratio(html.TILE_OFF_FG, html.TILE_TOP), 4.5)
 
     def test_grade_chip_and_badges(self):
         for letter, color in badge.COLORS.items():
-            self.assertGreaterEqual(ratio("#ffffff", color), 4.5, letter)  # .g chip and badge message
+            self.assertGreaterEqual(ratio("#ffffff", color), 4.5, letter)  # badge message
         self.assertGreaterEqual(ratio("#ffffff", badge.LABEL_COLOR), 4.5)
-        self.assertIn(badge.COLORS["A"], html.render_html(rep()))  # the chip really uses these colours
+        self.assertIn(html.on_dark(badge.COLORS["A"]), html.render_html(rep()))  # the tile really uses this colour
 
 
 class Svg(unittest.TestCase):

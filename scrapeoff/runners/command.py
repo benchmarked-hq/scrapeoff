@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -79,7 +80,18 @@ class CommandRunner:
         self.cwd = Path(cwd)
         self.max_output = max_output
 
-    def run(self, scraper, args: list[str], timeout_s: float, repeat: int, input_index: int | None = None) -> RunResult:
+    def run(self, scraper, args: list[str], timeout_s: float, repeat: int, input_index: int | None = None,
+            inputs: list | None = None) -> RunResult:
+        """Run once. When an argument is `{inputs:file}`, `inputs` is written one per line to a temp file for the run."""
+        if inputs is not None and "{inputs:file}" in args:
+            with tempfile.TemporaryDirectory(prefix="scrapeoff-") as d:
+                f = Path(d) / "inputs.txt"
+                with open(f, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.writelines(i.value + "\n" for i in inputs)
+                return self._run([str(f) if a == "{inputs:file}" else a for a in args], scraper, timeout_s, repeat, input_index)
+        return self._run(args, scraper, timeout_s, repeat, input_index)
+
+    def _run(self, args: list[str], scraper, timeout_s: float, repeat: int, input_index: int | None) -> RunResult:
         res = RunResult(scraper=scraper.name, repeat=repeat, input_index=input_index)
         res.cost = ({"basis": "declared", "declared_per_1k": scraper.declared_per_1k}
                     if scraper.declared_per_1k is not None else {"basis": None})

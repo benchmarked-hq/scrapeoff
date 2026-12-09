@@ -1,15 +1,18 @@
-"""report.html, a view of report.json: one self-contained page (inline CSS, no JS, no external references)."""
+"""report.html, a view of report.json in the Benchmarked look: one self-contained page (inline CSS and SVG, no JS, no external references)."""
 from __future__ import annotations
 
+import re
 from html import escape as _escape
 
 from .badge import COLORS, badge_cost, fmt_usd
 
 UNRESOLVED_CAP = 50
 # Text/background pairs used by the page; each must reach WCAG 4.5:1 (asserted in the tests).
-PALETTE = {"light": {"fg": "#1f2328", "bg": "#ffffff", "muted": "#57606a", "head": "#f0f2f4",
+PALETTE = {"light": {"fg": "#15181C", "bg": "#FAFAF7", "muted": "#565B63", "head": "#F0F0EA", "card": "#FFFFFF",
+                     "rule": "#DADAD2", "acc": "#C2410C", "trk": "#E4E4DE", "bad": "#B91C1C",
                      "warn_fg": "#4d2d00", "warn_bg": "#fff1b8"},
-           "dark": {"fg": "#e6edf3", "bg": "#0d1117", "muted": "#9aa3ad", "head": "#1c2128",
+           "dark": {"fg": "#FAFAF7", "bg": "#15181C", "muted": "#A3A8B0", "head": "#22262D", "card": "#1C2026",
+                    "rule": "#2A2F36", "acc": "#FF8A4C", "trk": "#2A2F36", "bad": "#FF7B72",
                     "warn_fg": "#f2cc60", "warn_bg": "#3a2d00"}}
 
 
@@ -80,30 +83,105 @@ def summary_cells(rep: dict, name: str) -> list[str]:
 SUMMARY_HEAD = ["Scraper", "Grade", "Coverage", "Good rows", "Fields filled", "Stability", "Fake rows", "Cost",
                 "Inputs/min", "Label"]
 
-_CSS = """
-:root{color-scheme:light dark;--fg:%(lfg)s;--bg:%(lbg)s;--mu:%(lmu)s;--hd:%(lhd)s;--wf:%(lwf)s;--wb:%(lwb)s}
-@media (prefers-color-scheme:dark){:root{--fg:%(dfg)s;--bg:%(dbg)s;--mu:%(dmu)s;--hd:%(dhd)s;--wf:%(dwf)s;--wb:%(dwb)s}}
+MONO = 'ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace'
+SANS = 'system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif'
+# The scoreboard tile is dark in both themes; its letters are the grade colours lightened until they read on it.
+TILE_TOP, TILE_OFF_FG = "#22262D", "#A3A8B0"
+# The "flap" logo (docs/poze/logo-64.svg), inline; no xmlns needed inside HTML.
+LOGO = ('<svg width="40" height="40" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="12" fill="#15181C"/>'
+        '<rect x="6" y="6" width="52" height="25" rx="5" fill="#2A2F36"/><rect x="6" y="33" width="52" height="25" rx="5" fill="#2A2F36"/>'
+        '<path transform="translate(17.42 51) scale(0.046 -0.046)" d="M18 0 202 700H432L616 0H480L442 154H192L154 0ZM223 276H411L326 617H308Z" fill="#FF8A4C"/>'
+        '<rect x="4" y="31" width="56" height="2" fill="#15181C"/><circle cx="6" cy="32" r="2" fill="#5B6068"/>'
+        '<circle cx="58" cy="32" r="2" fill="#5B6068"/></svg>')
+
+_VARS = {"fg": "fg", "bg": "bg", "mu": "muted", "hd": "head", "wf": "warn_fg", "wb": "warn_bg", "card": "card",
+         "rule": "rule", "acc": "acc", "trk": "trk", "bad": "bad"}
+
+_STATIC_CSS = """
 *{box-sizing:border-box}
-body{margin:0 auto;max-width:72rem;padding:1rem;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-color:var(--fg);background:var(--bg);overflow-wrap:break-word}
-h1{font-size:1.5rem;margin:.2rem 0 .6rem}h2{font-size:1.2rem;margin-top:2rem}h3{font-size:1rem}
-.mu{color:var(--mu)}.warn{color:var(--wf);background:var(--wb);padding:.6rem .8rem;border-radius:6px;font-weight:600}
-.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:.5rem 0}
-table{border-collapse:collapse;font-size:.9rem}
-th,td{border:1px solid var(--mu);padding:.3rem .5rem;text-align:left;vertical-align:top;max-width:28rem;
-overflow-wrap:break-word}
-td{min-width:3rem}th{background:var(--hd);white-space:nowrap}
-.g{color:#fff;font-weight:700;padding:0 .35rem;border-radius:3px}
-code{font-size:.85em}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:.1rem 1rem}dt{color:var(--mu)}dd{margin:0}
-"""
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 %(sans)s;overflow-wrap:anywhere}
+.wrap{max-width:76rem;margin:0 auto;padding:2rem 1.25rem 3rem}
+code{font-family:%(mono)s;font-size:.92em}
+.wm{display:flex;align-items:center;gap:.7rem}
+.wm svg{flex:none;display:block;border-radius:19%%;box-shadow:0 0 0 1px var(--rule)}
+.wmt{font:700 1.7rem/1 %(sans)s;letter-spacing:-.04em}.wmt span{color:var(--acc)}
+h1{font-size:clamp(1.6rem,3.2vw,2.4rem);line-height:1.1;letter-spacing:-.03em;margin:1.4rem 0 .5rem;text-wrap:balance}
+.sub{margin:0;color:var(--mu);font-size:.9rem}
+.warn{color:var(--wf);background:var(--wb);padding:.6rem .8rem;border-radius:8px;font-weight:600;margin:1rem 0 0}
+h2{font:600 .78rem/1 %(mono)s;letter-spacing:.08em;text-transform:uppercase;color:var(--mu);margin:2.6rem 0 .9rem;
+padding-top:1rem;border-top:1px solid var(--rule)}
+h3{font-size:.95rem;margin:0 0 .5rem;line-height:1.3}
+.mu{color:var(--mu)}
+.cards,.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:1rem}
+.cards{margin-top:2rem}.dgrid{grid-template-columns:repeat(auto-fill,minmax(20rem,1fr))}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:1.1rem;min-width:0}
+.card h3 small{display:block;font-weight:400;color:var(--mu);font-size:.78rem}
+.gr{display:flex;gap:1rem;align-items:center;margin:.8rem 0 1rem}
+.tile{flex:none;width:4.6rem;height:5.6rem;border-radius:10px;background:linear-gradient(#22262D 0 49%%,#0E1013 49%% 51%%,#1C2026 51%%);
+box-shadow:inset 0 0 0 1px #2A2F36;display:grid;place-items:center;font:700 3.2rem/1 %(mono)s;color:%(off)s}
+.sc{min-width:0}.sc b{display:block;font:700 1.9rem/1 %(mono)s}.sc span,.why{font-size:.82rem;color:var(--mu)}
+.m{margin:.6rem 0}
+.ml{display:flex;justify-content:space-between;gap:.5rem;font-size:.82rem;color:var(--mu)}
+.ml b{color:var(--fg);font:600 .82rem %(mono)s;white-space:nowrap}
+.tr{height:.5rem;border-radius:99px;background:var(--trk);overflow:hidden;margin-top:.25rem}
+.tr i{display:block;height:100%%;background:var(--acc);border-radius:99px}.tr i.bad{background:var(--bad)}
+.cost{margin-top:1rem;padding-top:.8rem;border-top:1px solid var(--rule);font-size:.82rem;color:var(--mu)}
+.cost b{display:block;color:var(--fg);font:700 1.15rem/1.25 %(mono)s}.cost p{margin:.25rem 0 0}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.mx{display:grid;grid-template-columns:minmax(7rem,14rem) repeat(var(--n),minmax(8rem,1fr));gap:.7rem 1rem;align-items:center;
+min-width:min-content;background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:1rem}
+.mh{font-weight:600;font-size:.85rem;align-self:end}.mf{font:.85rem %(mono)s}.mf small{display:block;color:var(--mu);font-size:.72rem}
+.mc{display:flex;align-items:center;gap:.5rem}.mc .tr{flex:1;margin:0}
+.mc b{font:.78rem %(mono)s;min-width:3.6rem;text-align:right;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.8rem}
+.chip{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:.15rem .4rem;max-width:100%%;background:var(--hd);
+border:1px solid var(--rule);border-radius:8px;padding:.25rem .55rem;font-size:.8rem}
+.chip b{font:600 .78rem %(mono)s}.chip .v{font-family:%(mono)s;min-width:0;max-width:22rem;display:-webkit-box;
+-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.chip em{color:var(--mu);font-style:normal}.chip .bad{color:var(--bad)}.chip small{color:var(--mu)}
+.fk{margin-top:.6rem;padding-top:.6rem;border-top:1px solid var(--rule);font-size:.85rem}.fk:first-of-type{border-top:0;padding-top:0}
+details{margin-top:.8rem}summary{cursor:pointer;color:var(--mu);font-size:.85rem}
+.runs{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:.8rem 1rem;margin-top:2.6rem}
+.runs summary{font:600 .78rem %(mono)s;letter-spacing:.08em;text-transform:uppercase}
+table{border-collapse:collapse;font-size:.8rem;margin-top:.6rem}
+th,td{border-bottom:1px solid var(--rule);padding:.3rem .6rem;text-align:left;vertical-align:top;max-width:24rem}
+th{background:var(--hd);white-space:nowrap}
+footer{margin-top:2.6rem}
+.id{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;font:.75rem/1.5 %(mono)s;color:var(--mu);margin:0}
+.id dd{margin:0}.id code{font-size:1em}
+.note{font-size:.78rem;color:var(--mu);margin:1rem 0 0}
+""" % {"sans": SANS, "mono": MONO, "off": TILE_OFF_FG}
+
+
+def _hex_lum(h: str) -> float:
+    """WCAG relative luminance of #rrggbb."""
+    c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def _ratio(a: str, b: str) -> float:
+    """WCAG contrast ratio of two #rrggbb colours."""
+    hi, lo = sorted((_hex_lum(a), _hex_lum(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+def on_dark(color: str) -> str:
+    """A grade colour lightened toward white until it reads at 4.5:1 on the dark scoreboard tile."""
+    for i in range(21):
+        t = i / 20
+        c = "#" + "".join(f"{round(int(color[k:k + 2], 16) * (1 - t) + 255 * t):02x}" for k in (1, 3, 5))
+        if _ratio(c, TILE_TOP) >= 4.5:
+            return c
+    return "#ffffff"
 
 
 def _css() -> str:
-    p = PALETTE
-    keys = {"fg": "fg", "bg": "bg", "mu": "muted", "hd": "head", "wf": "warn_fg", "wb": "warn_bg"}
-    m = {f"l{k}": p["light"][v] for k, v in keys.items()} | {f"d{k}": p["dark"][v] for k, v in keys.items()}
-    return _CSS % m
+    """Light variables first, the dark set in one media query, then the static rules (the contrast test reads this order)."""
+    def block(style):
+        return ";".join(f"--{k}:{PALETTE[style][v]}" for k, v in _VARS.items())
+    return (f":root{{color-scheme:light dark;{block('light')}}}\n"
+            f"@media (prefers-color-scheme:dark){{:root{{{block('dark')}}}}}\n" + _STATIC_CSS)
 
 
 def _table(head: list[str], rows: list[list[str]]) -> str:
@@ -113,9 +191,22 @@ def _table(head: list[str], rows: list[list[str]]) -> str:
     return f'<div class="scroll"><table><thead><tr>{h}</tr></thead><tbody>{b}</tbody></table></div>'
 
 
+def _bar(label, value, text, cls: str = "") -> str:
+    """One labelled horizontal bar: label and value text above, the filled share below (empty when the value is missing)."""
+    w = max(0.0, min(1.0, value)) * 100 if _num(value) else 0.0
+    return (f'<div class="m"><div class="ml"><span>{e(label)}</span><b>{e(text)}</b></div>'
+            f'<div class="tr"><i class="{cls}" style="width:{w:.1f}%"></i></div></div>')
+
+
+def _chip(*parts: str, cls: str = "") -> str:
+    """A small rounded label made of already-escaped HTML parts."""
+    return f'<span class="chip {cls}">' + " ".join(parts) + "</span>"
+
+
 def _header(rep: dict) -> str:
     b, m, inp = _d(rep.get("bench")), _d(rep.get("money")), _d(rep.get("inputs"))
-    out = [f"<h1>{e(b.get('name') or 'scrapeoff report')}</h1>"]
+    out = ['<header>', f'<div class="wm">{LOGO}<span class="wmt">scrape<span>off</span></span></div>',
+           f"<h1>{e(b.get('name') or 'scrapeoff report')}</h1>"]
     if rep.get("complete") is False or rep.get("interrupted"):
         why = []
         if rep.get("interrupted"):
@@ -124,24 +215,58 @@ def _header(rep: dict) -> str:
             why.append("not every planned run ran")
         out.append(f'<p class="warn" role="alert">Incomplete test: {e("; ".join(why))}. '
                    "The numbers below cover only what ran.</p>")
-    spent = usd(m.get("spent_usd")) + (f" of {usd(m.get('budget_usd'))} budget" if _num(m.get("budget_usd")) else "")
-    items = [("Mode", b.get("mode")), ("Key", b.get("key")), ("Inputs", inp.get("count")),
-             ("Repeats", b.get("repeats")), ("Started", rep.get("started_at")), ("Finished", rep.get("finished_at")),
-             ("Money spent", spent), ("Runs planned", rep.get("runs_planned"))]
-    out.append("<dl>" + "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in items) + "</dl>")
+    spent = (f"spent {usd(m.get('spent_usd'))}" + (f" of {usd(m.get('budget_usd'))} budget" if _num(m.get("budget_usd")) else "")
+             if m.get("spent_usd") is not None else None)
+    def _when(x):   # "2026-12-09T17:09:37.29+00:00" -> "9 Dec 2026 17:09"; anything else shown as given
+        mt = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d)", str(x))
+        if not mt:
+            return str(x)
+        mon = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[int(mt.group(2)) - 1]
+        return f"{int(mt.group(3))} {mon} {mt.group(1)} {mt.group(4)}"
+    t0, t1 = rep.get("started_at"), rep.get("finished_at")
+    dates = (_when(t0) + (" – " + (_when(t1)[-5:] if str(t0)[:10] == str(t1)[:10] else _when(t1)) if t1 else "") + " UTC") if t0 else ""
+    bits = [f"{b['mode']} mode" if b.get("mode") else None,
+            f"key {b['key']}" if b.get("key") else None,
+            f"{inp['count']} inputs" if inp.get("count") is not None else None,
+            f"{b['repeats']} repeats" if b.get("repeats") is not None else None,
+            f"{rep['runs_planned']} runs" if rep.get("runs_planned") is not None else None,
+            dates or None, spent]
+    out.append(f'<p class="sub">{e(" · ".join(x for x in bits if x))}</p></header>')
     return "\n".join(out)
 
 
-def _summary(rep: dict, names: list[str]) -> str:
-    rows = []
-    for n in names:
-        cells = [e(c) for c in summary_cells(rep, n)]
-        letter = _d(_d(_d(rep.get("scrapers")).get(n)).get("grade")).get("letter")
-        if letter in COLORS and letter is not None:
-            rest = cells[1][len(e(letter)):]
-            cells[1] = f'<span class="g" style="background:{COLORS[letter]}">{e(letter)}</span>{rest}'
-        rows.append(cells)
-    return "<h2>Summary</h2>" + _table([e(h) for h in SUMMARY_HEAD], rows)
+def _card(rep: dict, n: str) -> str:
+    """One scraper card: grade tile, score, the five measure bars, cost line and speed."""
+    s = _d(_d(rep.get("scrapers")).get(n))
+    g = _d(s.get("grade"))
+    letter = g.get("letter")
+    cells = summary_cells(rep, n)
+    if letter in COLORS and letter is not None:
+        tile = f'<div class="tile" role="img" aria-label="grade {e(letter)}"><span style="color:{on_dark(COLORS[letter])}">{e(letter)}</span></div>'
+        side = (f'<div class="sc"><b>{e(g.get("score"))}</b><span>score</span></div>' if _num(g.get("score"))
+                else '<div class="sc"><span>no score</span></div>')
+    else:
+        tile = f'<div class="tile" role="img" aria-label="ungraded"><span>{e(letter) if letter else "—"}</span></div>'
+        reason = g.get("reason") if isinstance(g.get("reason"), str) else "ungraded"
+        side = f'<div class="sc why">{e(reason)}</div>'
+    fake_n = _d(s.get("rows")).get("fake")
+    fk = _d(s.get("fake_rows"))
+    bars = "".join([
+        _bar("coverage", _d(s.get("coverage")).get("value"), pct(s.get("coverage"))),
+        _bar("good rows", _d(s.get("good_rows")).get("value"), pct(s.get("good_rows"))),
+        _bar("fields filled", _d(s.get("fields_filled")).get("value"), pct(s.get("fields_filled"))),
+        _bar("stability", _d(s.get("stability")).get("value"), pct(_d(s.get("stability")).get("value"))),
+        _bar(f"fake rows share ({fake_n if fake_n is not None else '–'})", fk.get("value"), pct(fk), "bad")])
+    price, _sep, rest = cells[7].partition(" / ")
+    cost = (f"<b>{e(price)}</b><p>{e('per ' + rest)}</p>" if rest else f"<b>{e(price)}</b>")
+    label = f"<small>{e(cells[9])}</small>" if cells[9] != "–" else ""
+    ipm = f"<p>{e(cells[8])} inputs/min</p>" if cells[8] != "–" else ""
+    return (f'<article class="card"><h3>{e(n)}{label}</h3><div class="gr">{tile}{side}</div>{bars}'
+            f'<div class="cost">{cost}{ipm}</div></article>')
+
+
+def _cards(rep: dict, names: list[str]) -> str:
+    return '<section class="cards">' + "".join(_card(rep, n) for n in names) + "</section>" if names else ""
 
 
 def _fields(rep: dict, names: list[str]) -> str:
@@ -155,9 +280,23 @@ def _fields(rep: dict, names: list[str]) -> str:
                 required.add(f)
     if not order:
         return ""
-    rows = [[e(f) + (" <strong>(required)</strong>" if f in required else "")]
-            + [e(pct(_d(_d(_d(scr.get(n)).get("fields")).get(f)))) for n in names] for f in order]
-    return "<h2>Fields filled</h2>" + _table(["Field"] + [e(n) for n in names], rows)
+    cells = ['<span></span>'] + [f'<span class="mh">{e(n)}</span>' for n in names]
+    for f in order:
+        cells.append(f'<span class="mf">{e(f)}' + ("<small>required</small>" if f in required else "") + "</span>")
+        for n in names:
+            fm = _d(_d(_d(scr.get(n)).get("fields")).get(f))
+            w = max(0.0, min(1.0, fm["value"])) * 100 if _num(fm.get("value")) else 0.0
+            cells.append(f'<span class="mc"><span class="tr"><i style="width:{w:.1f}%"></i></span><b>{e(pct(fm))}</b></span>')
+    return (f'<h2>Fields filled</h2><div class="scroll"><div class="mx" style="--n:{len(names)}">'
+            + "".join(cells) + "</div></div>")
+
+
+def _chips_box(chips: list[str], fold_over: int = 6, what: str = "examples") -> str:
+    """Chips in a wrapping row; folded into a <details> when there are many."""
+    if not chips:
+        return ""
+    box = '<div class="chips">' + "".join(chips) + "</div>"
+    return box if len(chips) <= fold_over else f"<details><summary>{len(chips)} {what}</summary>{box}</details>"
 
 
 def _disagreement(rep: dict) -> str:
@@ -167,30 +306,35 @@ def _disagreement(rep: dict) -> str:
     if mode == "pair":
         sc = [str(x) for x in _l(d.get("scrapers"))][:2]
         a, b = (sc + ["a", "b"])[:2] if len(sc) < 2 else sc
-        out.append(f"<p>{e(d.get('matched_rows'))} rows matched in both; only in {e(a)}: {e(d.get('only_' + a))}; "
-                   f"only in {e(b)}: {e(d.get('only_' + b))}.</p>")
-        fields = _d(d.get("fields"))
-        rows = [[e(f), e(fm.get("compared")), e(fm.get("differ")), e(pct(fm.get("share"))), e(fm.get("not_comparable")),
-                 e(fm.get("one_missing")), "yes" if fm.get("volatile") else "no"]
-                for f, fm in ((f, _d(v)) for f, v in fields.items())]
-        if rows:
-            out.append(_table(["Field", "Compared", "Differ", "Share", "Not comparable", "One missing", "Volatile"], rows))
-        for f, fm in fields.items():
-            ex = [x for x in _l(_d(fm).get("examples")) if isinstance(x, dict)]
-            if ex:
-                out.append(f"<h3>{e(f)}: examples</h3>")
-                out.append(_table(["Match", e(a), e(b)], [[e(x.get("match")), e(x.get(a)), e(x.get(b))] for x in ex]))
+        out.append(f'<p class="mu">{e(d.get("matched_rows"))} rows matched in both; only in {e(a)}: {e(d.get("only_" + a))}; '
+                   f'only in {e(b)}: {e(d.get("only_" + b))}.</p><div class="dgrid"><article class="card"><h3>{e(a)} vs {e(b)}</h3>')
+        chips = []
+        for f, fm in _d(d.get("fields")).items():
+            fm = _d(fm)
+            extra = [f"{fm['not_comparable']} not comparable" if fm.get("not_comparable") else None,
+                     f"{fm['one_missing']} one missing" if fm.get("one_missing") else None,
+                     "volatile" if fm.get("volatile") else None]
+            out.append(_bar(f, fm.get("share"), f"{pct(fm.get('share'))} · {fm.get('differ', '–')}/{fm.get('compared', '–')}", "bad"))
+            if any(extra):
+                out.append(f'<p class="note">{e(f)}: {e(", ".join(x for x in extra if x))}</p>')
+            for x in (x for x in _l(fm.get("examples")) if isinstance(x, dict)):
+                chips.append(_chip(f"<b>{e(f)}</b>", f'<span class="v bad">{e(x.get(a))}</span>', "<em>vs</em>",
+                                   f'<span class="v">{e(x.get(b))}</span>', f"<small>{e(x.get('match'))}</small>"))
+        out.append(_chips_box(chips) + "</article></div>")
     elif mode == "majority":
-        out.append('<p class="mu">Who left the majority (not necessarily wrong: two copies of one source can be a majority).</p>')
+        out.append('<p class="mu">Who left the majority (not necessarily wrong: two copies of one source can be a majority).</p>'
+                   '<div class="dgrid">')
         for n, fields in _d(d.get("fields")).items():
-            out.append(f"<h3>{e(n)}</h3>")
-            rows = [[e(f), e(_d(fm).get("compared")), e(_d(fm).get("deviates")), e(pct(_d(fm).get("share")))]
-                    for f, fm in _d(fields).items()]
-            out.append(_table(["Field", "Compared", "Deviates", "Share"], rows))
-            ex = [[e(f), e(x.get("match")), e(x.get("value")), e(x.get("majority"))]
-                  for f, fm in _d(fields).items() for x in _l(_d(fm).get("examples")) if isinstance(x, dict)]
-            if ex:
-                out.append(_table(["Field", "Match", "Value", "Majority"], ex))
+            out.append(f'<article class="card"><h3>{e(n)}</h3>')
+            chips = []
+            for f, fm in _d(fields).items():
+                fm = _d(fm)
+                out.append(_bar(f, fm.get("share"), f"{pct(fm.get('share'))} · {fm.get('deviates', '–')}/{fm.get('compared', '–')}", "bad"))
+                for x in (x for x in _l(fm.get("examples")) if isinstance(x, dict)):
+                    chips.append(_chip(f"<b>{e(f)}</b>", f'<span class="v bad">{e(x.get("value"))}</span>', "<em>vs</em>",
+                                       f'<span class="v">{e(x.get("majority"))}</span>', f"<small>{e(x.get('match'))}</small>"))
+            out.append(_chips_box(chips) + "</article>")
+        out.append("</div>")
     else:
         out.append(f"<p class=\"mu\">Not compared: {e(d.get('reason') or 'fewer than two scrapers')}.</p>")
     return "\n".join(out)
@@ -205,13 +349,16 @@ def _unresolved(rep: dict, names: list[str]) -> str:
         if not bad:
             continue
         any_ = True
-        rows = [[e(input_value(rep, i.get("index"))), e(i.get("state")), e(i.get("resolved")),
-                 "<br>".join(e(x) for x in _l(i.get("errors"))) or "–"] for i in bad[:UNRESOLVED_CAP]]
-        out.append(f"<h3>{e(n)}</h3>" + _table(["Input", "State", "Resolved (repeats)", "Errors"], rows))
-        if len(bad) > UNRESOLVED_CAP:
-            out.append(f"<p>and {len(bad) - UNRESOLVED_CAP} more</p>")
+        chips = []
+        for i in bad[:UNRESOLVED_CAP]:
+            errs = "; ".join(str(x) for x in _l(i.get("errors")))
+            chips.append(_chip(f"<b>{e(input_value(rep, i.get('index')))}</b>", f'<span class="bad">{e(i.get("state"))}</span>',
+                               f'<span class="v">{e(errs)}</span>' if errs else ""))
+        more = f'<p class="note">and {len(bad) - UNRESOLVED_CAP} more</p>' if len(bad) > UNRESOLVED_CAP else ""
+        out.append(f'<article class="card" style="margin-bottom:1rem"><h3>{e(n)} <span class="mu">· {len(bad)}</span></h3>'
+                   + _chips_box(chips, 12, "inputs").replace('class="chips"', 'class="chips" style="margin-top:.2rem"') + more + "</article>")
     if not any_:
-        out.append("<p>Every scraper resolved every input.</p>")
+        out.append('<p class="mu">Every scraper resolved every input.</p>')
     return "\n".join(out)
 
 
@@ -221,10 +368,13 @@ def _fakes(rep: dict, names: list[str]) -> str:
         ex = [x for x in _l(_d(_d(_d(rep.get("scrapers")).get(n)).get("fake_rows")).get("examples")) if isinstance(x, dict)]
         if not ex:
             continue
-        rows = [[e(input_value(rep, x.get("input_index"))), "<br>".join(e(r) for r in _l(x.get("reasons"))),
-                 "<br>".join(f"{e(k)}: {e(v)}" for k, v in _d(x.get("values")).items())] for x in ex]
-        out.append(f"<h3>{e(n)}</h3>" + _table(["Input", "Reasons", "Values"], rows))
-    return ("<h2>Fake row examples</h2>" + "\n".join(out)) if out else ""
+        rows = "".join(
+            f'<div class="fk"><div class="chips" style="margin:0">{_chip("<b>" + e(input_value(rep, x.get("input_index"))) + "</b>")}'
+            + "".join(_chip(f'<span class="bad">{e(r)}</span>') for r in _l(x.get("reasons"))) + "</div>"
+            + (f'<p class="note">{"; ".join(f"{e(k)}: {e(v)}" for k, v in _d(x.get("values")).items())}</p>' if _d(x.get("values")) else "")
+            + "</div>" for x in ex)
+        out.append(f'<article class="card"><h3>{e(n)}</h3>{rows}</article>')
+    return ('<h2>Fake row examples</h2><div class="dgrid">' + "\n".join(out) + "</div>") if out else ""
 
 
 def _runs(rep: dict) -> str:
@@ -239,7 +389,7 @@ def _runs(rep: dict) -> str:
                      e(r.get("row_count")), f"{e(c.get('usd'))} {e(c.get('basis') or '')}".strip(),
                      f"<code>{e(r.get('run_id'))}</code>", f"<code>{e(r.get('dataset_id'))}</code>",
                      e(f"{r['duration_s']:.1f} s" if _num(r.get("duration_s")) else None)])
-    return (f"<details><summary>Runs ({len(rows)})</summary>"
+    return (f'<details class="runs"><summary>Runs ({len(rows)})</summary>'
             + _table(["Scraper", "Repeat", "Input", "Status", "Rows", "Cost USD", "Run id", "Dataset id", "Duration"],
                      rows) + "</details>")
 
@@ -258,9 +408,9 @@ def _footer(rep: dict, names: list[str]) -> str:
              ("falseok rules", fo.get("rules_fingerprint")),
              ("Grade identity", ", ".join(f"{k} {x}" for k, x in ident.items()) or None),
              ("Report written", rep.get("created_at"))]
-    return ("<footer><h2>Identity</h2><dl>"
+    return ("<footer><h2>Identity</h2><dl class=\"id\">"
             + "".join(f"<dt>{e(k)}</dt><dd><code>{e(x)}</code></dd>" for k, x in items) + "</dl>"
-            + '<p class="mu">Generated by scrapeoff from report.json; nothing here is not in report.json.</p></footer>')
+            + '<p class="note">Generated by scrapeoff from report.json; nothing here is not in report.json.</p></footer>')
 
 
 def render_html(rep: dict) -> str:
@@ -268,8 +418,8 @@ def render_html(rep: dict) -> str:
     rep = _d(rep)
     names = [str(n) for n in _d(rep.get("scrapers"))]
     title = e(_d(rep.get("bench")).get("name") or "scrapeoff report")
-    body = "\n".join(x for x in [_header(rep), _summary(rep, names), _fields(rep, names), _disagreement(rep),
+    body = "\n".join(x for x in [_header(rep), _cards(rep, names), _fields(rep, names), _disagreement(rep),
                                  _unresolved(rep, names), _fakes(rep, names), _runs(rep), _footer(rep, names)] if x)
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{title} · scrapeoff</title><style>{_css()}</style></head>\n<body>\n{body}\n</body></html>\n")
+            f'<title>{title} · scrapeoff</title><style>{_css()}</style></head>\n<body><div class="wrap">\n{body}\n</div></body></html>\n')

@@ -142,8 +142,21 @@ def doc_from_report(rep: dict) -> dict:
     return {"runs": rep.get("runs", []), "interrupted": rep.get("interrupted", False)}
 
 
+LONG_LIST = 20   # a list longer than this is written one item per line (found 9 Dec 2026: 100k inputs gave a 45 MB file)
+
+
 def dumps(rep: dict) -> str:
-    return json.dumps(rep, indent=2, ensure_ascii=False) + "\n"
+    """Indented JSON; items of long lists stay on one line each. Same keys and values as json.dumps(indent=2)."""
+    def w(x, pad: str) -> str:
+        nxt = pad + "  "
+        if isinstance(x, dict) and x:
+            return "{\n" + ",\n".join(f"{nxt}{json.dumps(k, ensure_ascii=False)}: {w(v, nxt)}" for k, v in x.items()) + f"\n{pad}}}"
+        if isinstance(x, list) and x:
+            if len(x) > LONG_LIST:
+                return "[\n" + ",\n".join(nxt + json.dumps(v, ensure_ascii=False, separators=(",", ":")) for v in x) + f"\n{pad}]"
+            return "[\n" + ",\n".join(nxt + w(v, nxt) for v in x) + f"\n{pad}]"
+        return json.dumps(x, ensure_ascii=False)
+    return w(rep, "") + "\n"
 
 
 def write_all(rep: dict, out: Path, rows_blob: bytes | None = None, env=None) -> list[Path]:

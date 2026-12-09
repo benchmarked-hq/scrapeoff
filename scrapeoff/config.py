@@ -17,7 +17,8 @@ MIN_GRADED_INPUTS = 20
 MIN_GRADED_REPEATS = 2
 
 # Placeholders allowed in a scraper's input template / command.
-BATCH_PLACEHOLDERS = {"{inputs:list}", "{inputs:count}", "{inputs:lines}"}
+FILE_PLACEHOLDER = "{inputs:file}"   # command scrapers only: path of a temp file with the inputs, one per line
+BATCH_PLACEHOLDERS = {"{inputs:list}", "{inputs:count}", "{inputs:lines}", FILE_PLACEHOLDER}
 ONE_PLACEHOLDER = "{input}"
 _PLACEHOLDER_RE = re.compile(r"\{(input|inputs:[a-z]+)\}")
 
@@ -74,6 +75,7 @@ class BenchSpec:
     repeat_delay_s: float = 600
     timeout_s: float = 900
     truth: str | None = None
+    parallel: int = 1
 
 
 @dataclass
@@ -251,6 +253,8 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
         if "output_file" in s:
             raise ConfigError(f"{where}: output_file is for commands; Apify rows come from the run's dataset")
         spec.input = _need(s, "input", where, dict)
+        if FILE_PLACEHOLDER in _placeholders(spec.input):
+            raise ConfigError(f"{where}: {FILE_PLACEHOLDER} is for command scrapers; Apify takes {{inputs:list}}")
         spec.per_input = _check_placeholders(spec.input, where)
     else:
         cmd = _need(s, "command", where, list)
@@ -332,7 +336,7 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
     if ver != CONFIG_VERSION:
         raise ConfigError(f"config_version {ver} is not supported by this scrapeoff (it reads {CONFIG_VERSION})")
     b = _need(raw, "bench", path.name, dict)
-    _no_unknown(b, {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth"}, "[bench]")
+    _no_unknown(b, {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel"}, "[bench]")
     bench = BenchSpec(
         name=_need(b, "name", "[bench]", str),
         inputs=_need(b, "inputs", "[bench]", str),
@@ -342,9 +346,12 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         repeat_delay_s=_opt(b, "repeat_delay_s", "[bench]", float, 600.0),
         timeout_s=_opt(b, "timeout_s", "[bench]", float, 900.0),
         truth=_opt(b, "truth", "[bench]", str),
+        parallel=_opt(b, "parallel", "[bench]", int, 1),
     )
     if bench.mode not in MODES:
         raise ConfigError(f"[bench] mode must be `detail` or `list`, not `{bench.mode}`")
+    if not 1 <= bench.parallel <= 32:
+        raise ConfigError("[bench] parallel must be 1..32")
     if not 1 <= bench.repeats <= 20:
         raise ConfigError("[bench] repeats must be 1..20")
     if not 0 <= bench.repeat_delay_s <= 86400 or not 10 <= bench.timeout_s <= 86400:   # also refuses nan and inf

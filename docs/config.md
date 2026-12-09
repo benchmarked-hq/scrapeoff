@@ -23,6 +23,7 @@ any scraper starts, with a message that names the key. Relative paths are relati
 | `repeats` | `2` | 1 to 20; 2 or more for a grade |
 | `repeat_delay_s` | `600` | pause between repeats, 0 to 86400. 0 gives a warning: caches make stability and speed look better |
 | `timeout_s` | `900` | per run, 10 to 86400; a run over it is stopped and counted as `timeout` |
+| `parallel` | `1` | 1 to 32: how many command scrapers of one repeat run at the same time. Results and report are the same as one by one. Ignored (one by one) when the bench has any Apify scraper, so the money cap is shared run by run |
 | `truth` | none | optional `truth.jsonl` of known correct values, one object per line with `"input"` (or the bench key) and our field names: `{"input": "284815942", "title": "Google"}`. Adds the `correctness` measure (not part of the grade) |
 
 ## `[fields]`
@@ -66,9 +67,12 @@ Exactly one of `apify` or `command`.
 | `{inputs:list}` | the inputs as a list (an Apify input value, or one argument each in a command) | one run for all inputs |
 | `{inputs:count}` | the number of inputs, as a number | one run for all inputs |
 | `{inputs:lines}` | the inputs joined by newlines, inside any text | one run for all inputs |
+| `{inputs:file}` | the path of a temp file with the inputs, one per line (command only; removed after the run) | one run for all inputs |
 
-`{inputs:list}` and `{inputs:count}` must be a whole value, not part of a text. `{input}` cannot be mixed with the
+`{inputs:list}`, `{inputs:count}` and `{inputs:file}` must be a whole value, not part of a text. `{input}` cannot be mixed with the
 `{inputs:...}` ones, and every scraper needs at least one placeholder.
+
+`{inputs:lines}` is one argument, and Linux caps one argument at 128 KB (about 15,000 ids): for more inputs use `{inputs:file}`.
 
 ## Starting a config
 

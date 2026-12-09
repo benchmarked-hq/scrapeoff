@@ -131,3 +131,53 @@ class BatchScraperNeedsInputField(unittest.TestCase):
             with self.assertRaises(ConfigError) as e:
                 load(d / "c.toml")
             self.assertIn("input_field", str(e.exception))
+
+
+class InputsFilePlaceholder(unittest.TestCase):
+    """`{inputs:file}`: the inputs go to a temp file, one per line, so 100k ids do not hit the argument size limit."""
+
+    def _cfg(self, d, n, cmd='["python3", "s.py", "{inputs:file}"]', extra=""):
+        (d / "in.txt").write_text("\n".join(str(i) for i in range(n)))
+        (d / "c.toml").write_text('config_version = 1\n[bench]\nname = "x"\ninputs = "in.txt"\nmode = "detail"\n'
+                                  'key = "id"\nrepeats = 1\n[fields]\nid = { type = "text", required = true }\n'
+                                  f'[[scraper]]\nname = "bulk"\ncommand = {cmd}\ninput_field = "id"\n{extra}')
+        return load(d / "c.toml")
+
+    def test_file_has_the_inputs_and_is_removed(self):
+        from scrapeoff.runners.command import CommandRunner
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "s.py").write_text("import sys, json\np = sys.argv[1]\n"
+                                    "open('seen.txt', 'w').write(p)\n"
+                                    "for l in open(p, encoding='utf-8').read().split('\\n'):\n"
+                                    "    if l: print(json.dumps({'id': l}))\n")
+            cfg = self._cfg(d, 30)
+            res = run_bench(cfg, 1.0, command_runner=CommandRunner(d), log=lambda m: None)
+            r = res.runs[0]
+            self.assertEqual(r.status, "ok")
+            self.assertEqual([x["id"] for x in r.rows], [str(i) for i in range(30)])
+            self.assertFalse(Path((d / "seen.txt").read_text()).exists())
+
+    def test_100k_lines_pass(self):
+        from scrapeoff.runners.command import CommandRunner
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "s.py").write_text("import sys, json\nfor l in open(sys.argv[1]):\n"
+                                    "    print(json.dumps({'id': l.strip()}))\n")
+            cfg = self._cfg(d, 100_000)
+            res = run_bench(cfg, 1.0, command_runner=CommandRunner(d), log=lambda m: None)
+            self.assertEqual(res.runs[0].status, "ok")
+            self.assertEqual(len(res.runs[0].rows), 100_000)
+
+    def test_must_be_whole_value_and_not_for_apify(self):
+        from scrapeoff.config import ConfigError
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            with self.assertRaises(ConfigError):
+                self._cfg(d, 20, cmd='["python3", "s.py", "--f={inputs:file}"]')
+            with self.assertRaises(ConfigError):
+                self._cfg(d, 20, cmd='["python3"]', extra="")  # no placeholder at all still fails
+            (d / "c2.toml").write_text((d / "c.toml").read_text().split("[[scraper]]")[0]
+                                       + '[[scraper]]\nname = "a"\napify = "u/a"\ninput = { f = "{inputs:file}" }\ninput_field = "id"\n')
+            with self.assertRaises(ConfigError):
+                load(d / "c2.toml")
