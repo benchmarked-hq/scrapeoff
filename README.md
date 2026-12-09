@@ -33,11 +33,7 @@ scrapeoff run scrapeoff.toml
 It runs each scraper twice, 30 seconds apart. When we ran it (9 Dec 2026, home connection) it took 48 seconds and
 ended with:
 
-```
-lookup-api: A (score 100.0), coverage 1.0, no cost
-app-page: A (score 100.0), coverage 1.0, no cost
-wrote scrapeoff-report/report.json, report.html, report.md, badges, rows.jsonl.gz; spent 0.0000 $ of 5.0 $
-```
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-light.svg" alt="scrapeoff run on the App Store example: lookup-api A, app-page A, then scrapeoff check prints ok"></picture>
 
 Open `scrapeoff-report/report.html` in a browser. Then try the CI gate:
 
@@ -99,7 +95,11 @@ limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/d
 
 ## What the report holds
 
-`scrapeoff run` writes a folder (`scrapeoff-report/` unless you give `--out`):
+`scrapeoff run` writes a folder (`scrapeoff-report/` unless you give `--out`), and `report.html` in it looks like this (a real run: our App Store actor against two plain scripts):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-light.png" alt="report.html: one card per scraper with its grade tile, score, bars for coverage, good rows, fields filled, stability and fake rows, and the cost per 1k inputs"></picture>
+
+The whole folder:
 
 | File | What |
 |---|---|
@@ -150,6 +150,8 @@ tracking parameters in URLs, dates): [docs/agreement.md](https://github.com/benc
 
 Each scraper gets a badge like `scrapeoff · app-page | A · 100% covered · n=40`. The cost appears on it only when it was
 billed by a platform (Apify), never when it was declared.
+
+<img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-ours.svg" alt="scrapeoff badge for ours"> <img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-lookup-api.svg" alt="scrapeoff badge for lookup-api"> <img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-app-page.svg" alt="scrapeoff badge for app-page">
 
 - `badge-<scraper>.svg`: a plain image. Commit it next to your README when the result will not change.
 - `badge-<scraper>.json`: a [shields.io endpoint](https://shields.io/badges/endpoint-badge). Commit this one when
