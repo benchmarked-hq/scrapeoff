@@ -48,7 +48,7 @@ starting `scrapeoff.toml` with the fields, their types and a key. Add your input
 
 ## At scale
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared in 28 minutes with 1.2 GB of memory; official API B 89.41, 96.7% covered; Algolia B 83.54, 88.8% covered"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared in 18 minutes of run time with 1.2 GB of memory; official API B 89.41, 96.7% covered; Algolia B 83.54, 88.8% covered"></picture>
 
 A real run on 9 Dec 2026: the official Hacker News API against the Algolia search API, the same 100,000 post ids,
 twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other; new in 0.1.1,

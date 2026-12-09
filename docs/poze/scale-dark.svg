@@ -6,8 +6,8 @@
 <text x="52" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#FAFAF7" text-anchor="start">377,788</text>
 <text x="52" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">rows compared</text>
 <rect x="240" y="104" width="192" height="74" rx="10" fill="#1F242B" stroke="#30353D"/>
-<text x="256" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#FAFAF7" text-anchor="start">28 min</text>
-<text x="256" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">incl. a 10 min pause</text>
+<text x="256" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#FAFAF7" text-anchor="start">18 min</text>
+<text x="256" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">run time, pause not counted</text>
 <rect x="444" y="104" width="192" height="74" rx="10" fill="#1F242B" stroke="#30353D"/>
 <text x="460" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#FAFAF7" text-anchor="start">1.2 GB</text>
 <text x="460" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">peak memory</text>
