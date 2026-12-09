@@ -1,0 +1,384 @@
+"""Read and check scrapeoff.toml. Every mistake becomes a ConfigError with a plain message."""
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .util import sha256_of
+
+CONFIG_VERSION = 1
+FIELD_TYPES = {"text", "number", "money", "url", "date", "bool", "enum", "regex"}
+MODES = {"detail", "list"}
+MIN_GRADED_INPUTS = 20
+MIN_GRADED_REPEATS = 2
+
+# Placeholders allowed in a scraper's input template / command.
+BATCH_PLACEHOLDERS = {"{inputs:list}", "{inputs:count}", "{inputs:lines}"}
+ONE_PLACEHOLDER = "{input}"
+_PLACEHOLDER_RE = re.compile(r"\{(input|inputs:[a-z]+)\}")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class FieldSpec:
+    name: str
+    type: str = "text"
+    required: bool = False
+    volatile: bool = False
+    min: float | None = None
+    max: float | None = None
+    values: list[str] | None = None
+    pattern: str | None = None
+
+
+@dataclass
+class Input:
+    value: str
+    key: str | None = None
+
+
+@dataclass
+class ScraperSpec:
+    name: str
+    kind: str                      # "apify" | "command"
+    actor: str | None = None
+    command: list[str] | None = None
+    input: Any = None              # template; placeholders substituted per run
+    input_field: str | None = None
+    map: dict[str, str] = field(default_factory=dict)
+    rows: str | None = None
+    declared_per_1k: float | None = None
+    memory_mb: int | None = None
+    build: str | None = None
+    output_file: str | None = None  # command: read rows from this file (relative to the config) instead of stdout
+    per_input: bool = False        # True: one run per input ({input}); False: one run for all inputs
+
+    def field_path(self, our_name: str) -> str:
+        return self.map.get(our_name, our_name)
+
+
+@dataclass
+class BenchSpec:
+    name: str
+    inputs: str
+    mode: str = "detail"
+    key: str | None = None
+    repeats: int = 2
+    repeat_delay_s: float = 600
+    timeout_s: float = 900
+    truth: str | None = None
+
+
+@dataclass
+class Config:
+    path: Path
+    bench: BenchSpec
+    fields: dict[str, FieldSpec]
+    scrapers: list[ScraperSpec]
+    inputs: list[Input]
+    raw: dict
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def fingerprint(self) -> str:
+        return sha256_of(self.raw)
+
+    @property
+    def inputs_fingerprint(self) -> str:
+        return sha256_of([[i.value, i.key] for i in self.inputs])
+
+
+def _need(d: dict, key: str, where: str, typ):
+    if key not in d:
+        raise ConfigError(f"{where}: missing `{key}`")
+    v = d[key]
+    if not isinstance(v, typ) or (typ is int and isinstance(v, bool)):
+        raise ConfigError(f"{where}: `{key}` has the wrong type ({type(v).__name__})")
+    return v
+
+
+def _opt(d: dict, key: str, where: str, typ, default=None):
+    if key not in d:
+        return default
+    v = d[key]
+    if typ in (int, float) and isinstance(v, bool):
+        raise ConfigError(f"{where}: `{key}` must be a number")
+    if typ is float and isinstance(v, int):
+        try:
+            v = float(v)
+        except OverflowError:
+            raise ConfigError(f"{where}: `{key}` is too large") from None
+    if not isinstance(v, typ):
+        raise ConfigError(f"{where}: `{key}` has the wrong type ({type(v).__name__})")
+    return v
+
+
+def _no_unknown(d: dict, allowed: set[str], where: str):
+    extra = sorted(set(d) - allowed)
+    if extra:
+        raise ConfigError(f"{where}: unknown key(s) {', '.join(extra)} (typo?)")
+
+
+def _placeholders(obj: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(obj, str):
+        found.update("{" + m + "}" for m in _PLACEHOLDER_RE.findall(obj))
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            found |= _placeholders(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            found |= _placeholders(v)
+    return found
+
+
+def _check_placeholders(obj: Any, where: str) -> bool:
+    """Return per_input. Batch placeholders must fill a whole string value (typed substitution)."""
+    used = _placeholders(obj)
+    unknown = used - BATCH_PLACEHOLDERS - {ONE_PLACEHOLDER}
+    if unknown:
+        raise ConfigError(f"{where}: unknown placeholder(s) {', '.join(sorted(unknown))}")
+    batch = used & BATCH_PLACEHOLDERS
+    one = ONE_PLACEHOLDER in used
+    if batch and one:
+        raise ConfigError(f"{where}: mixes {{input}} (one run per input) with {{inputs:...}} (one run for all)")
+    if not batch and not one:
+        raise ConfigError(f"{where}: no {{input}} or {{inputs:list}} placeholder, so the scraper would never see the inputs")
+
+    def walk(o):
+        if isinstance(o, str):
+            for p in BATCH_PLACEHOLDERS:
+                if p in o and o != p and p != "{inputs:lines}":
+                    raise ConfigError(f"{where}: `{p}` must be the whole value, not part of the text \"{o}\"")
+        elif isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(obj)
+    return one
+
+
+def substitute(template: Any, inputs: list[Input], one: Input | None = None) -> Any:
+    """Fill placeholders with typed values: a list stays a list, a count stays an int."""
+    if isinstance(template, str):
+        if template == "{inputs:list}":
+            return [i.value for i in inputs]
+        if template == "{inputs:count}":
+            return len(inputs)
+        out = template.replace("{inputs:lines}", "\n".join(i.value for i in inputs))
+        if one is not None:
+            out = out.replace(ONE_PLACEHOLDER, one.value)
+        return out
+    if isinstance(template, dict):
+        return {k: substitute(v, inputs, one) for k, v in template.items()}
+    if isinstance(template, list):
+        return [substitute(v, inputs, one) for v in template]
+    return template
+
+
+def _field(name: str, spec: Any) -> FieldSpec:
+    where = f"[fields] {name}"
+    if not isinstance(spec, dict):
+        raise ConfigError(f"{where}: must be a table like {{ type = \"text\" }}")
+    _no_unknown(spec, {"type", "required", "volatile", "min", "max", "values", "pattern"}, where)
+    f = FieldSpec(
+        name=name,
+        type=_opt(spec, "type", where, str, "text"),
+        required=_opt(spec, "required", where, bool, False),
+        volatile=_opt(spec, "volatile", where, bool, False),
+        min=_opt(spec, "min", where, float),
+        max=_opt(spec, "max", where, float),
+        values=_opt(spec, "values", where, list),
+        pattern=_opt(spec, "pattern", where, str),
+    )
+    if f.type not in FIELD_TYPES:
+        raise ConfigError(f"{where}: type `{f.type}` is not one of {', '.join(sorted(FIELD_TYPES))}")
+    if f.type == "enum" and not f.values:
+        raise ConfigError(f"{where}: enum needs `values = [...]`")
+    if f.type == "regex":
+        if not f.pattern:
+            raise ConfigError(f"{where}: regex needs `pattern = \"...\"`")
+        try:
+            re.compile(f.pattern)
+        except re.error as e:
+            raise ConfigError(f"{where}: bad pattern: {e}") from None
+    if f.values is not None:
+        f.values = [str(v) for v in f.values]
+    return f
+
+
+def _scraper(i: int, s: Any) -> ScraperSpec:
+    where = f"[[scraper]] #{i + 1}"
+    if not isinstance(s, dict):
+        raise ConfigError(f"{where}: must be a table")
+    _no_unknown(s, {"name", "apify", "command", "input", "input_field", "map", "rows", "cost", "memory_mb", "build", "output_file"}, where)
+    name = _need(s, "name", where, str).strip()
+    if not name:
+        raise ConfigError(f"{where}: empty name")
+    where = f"scraper \"{name}\""
+    has_apify, has_cmd = "apify" in s, "command" in s
+    if has_apify == has_cmd:
+        raise ConfigError(f"{where}: give exactly one of `apify = \"user/actor\"` or `command = [...]`")
+    m = _opt(s, "map", where, dict, {})
+    for k, v in m.items():
+        if not isinstance(v, str) or not v:
+            raise ConfigError(f"{where}: map.{k} must be a path like \"offer.price\"")
+    cost = _opt(s, "cost", where, dict, {})
+    _no_unknown(cost, {"declared_per_1k"}, f"{where} cost")
+    declared = _opt(cost, "declared_per_1k", where, float)
+    if declared is not None and declared < 0:
+        raise ConfigError(f"{where}: declared cost cannot be negative")
+    spec = ScraperSpec(
+        name=name, kind="apify" if has_apify else "command",
+        input_field=_opt(s, "input_field", where, str), map=dict(m), rows=_opt(s, "rows", where, str),
+        declared_per_1k=declared, memory_mb=_opt(s, "memory_mb", where, int), build=_opt(s, "build", where, str),
+    )
+    if has_apify:
+        spec.actor = _need(s, "apify", where, str).strip()
+        if not spec.actor:
+            raise ConfigError(f"{where}: empty actor name")
+        if declared is not None:
+            raise ConfigError(f"{where}: Apify cost is measured from billing; remove cost.declared_per_1k")
+        if "output_file" in s:
+            raise ConfigError(f"{where}: output_file is for commands; Apify rows come from the run's dataset")
+        spec.input = _need(s, "input", where, dict)
+        spec.per_input = _check_placeholders(spec.input, where)
+    else:
+        cmd = _need(s, "command", where, list)
+        if not cmd or not all(isinstance(c, str) for c in cmd):
+            raise ConfigError(f"{where}: command must be a list of strings, e.g. [\"python\", \"my.py\", \"{{input}}\"]")
+        if "input" in s:
+            raise ConfigError(f"{where}: `input` is for Apify actors; pass inputs in the command list")
+        spec.command = cmd
+        spec.output_file = _opt(s, "output_file", where, str)
+        if spec.output_file is not None and "\0" in spec.output_file:
+            raise ConfigError(f"{where}: output_file contains a NUL character")
+        spec.per_input = _check_placeholders(cmd, where)
+    return spec
+
+
+def read_inputs(path: Path) -> list[Input]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ConfigError(f"inputs file not found: {path}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path.name}: not UTF-8 text") from None
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"cannot read inputs file {path}: {getattr(e, 'strerror', None) or e}") from None
+    out: list[Input] = []
+    if path.suffix == ".jsonl":
+        for n, line in enumerate(text.split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError) as e:   # also: nesting or an integer too big to read
+                raise ConfigError(f"{path.name} line {n}: not JSON ({getattr(e, 'msg', None) or e})") from None
+            if isinstance(obj, str):
+                obj = {"input": obj}
+            if not isinstance(obj, dict) or not isinstance(obj.get("input"), (str, int, float)) or isinstance(obj.get("input"), bool):
+                raise ConfigError(f"{path.name} line {n}: needs {{\"input\": \"...\"}}")
+            key = obj.get("key")
+            out.append(Input(str(obj["input"]).strip(), None if key is None else str(key)))
+    else:
+        for line in text.splitlines():
+            if line.strip():
+                out.append(Input(line.strip()))
+    seen: set[str] = set()
+    for i in out:
+        if not i.value:
+            raise ConfigError(f"{path.name}: empty input")
+        if i.value in seen:
+            raise ConfigError(f"{path.name}: input \"{i.value[:80]}\" appears twice (coverage would be ambiguous)")
+        seen.add(i.value)
+    if not out:
+        raise ConfigError(f"{path.name}: no inputs")
+    return out
+
+
+def load(path: str | Path) -> Config:
+    path = Path(path)
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(f"config not found: {path}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path.name}: not UTF-8 text") from None
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path.name}: TOML error: {e}") from None
+    except OSError as e:
+        raise ConfigError(f"cannot read config {path}: {e.strerror or e}") from None
+    except (ValueError, RecursionError) as e:   # NUL in the path, nesting too deep for the parser
+        raise ConfigError(f"cannot read config {path!r}: {e}") from None
+    return from_raw(raw, path)
+
+
+def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config:
+    """Build a Config from parsed TOML. `inputs` given (e.g. from a report): the inputs file is not read."""
+    if not isinstance(raw, dict):
+        raise ConfigError("config: not a table")
+    _no_unknown(raw, {"config_version", "bench", "fields", "scraper"}, path.name)
+    ver = _need(raw, "config_version", path.name, int)
+    if ver != CONFIG_VERSION:
+        raise ConfigError(f"config_version {ver} is not supported by this scrapeoff (it reads {CONFIG_VERSION})")
+    b = _need(raw, "bench", path.name, dict)
+    _no_unknown(b, {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth"}, "[bench]")
+    bench = BenchSpec(
+        name=_need(b, "name", "[bench]", str),
+        inputs=_need(b, "inputs", "[bench]", str),
+        mode=_opt(b, "mode", "[bench]", str, "detail"),
+        key=_opt(b, "key", "[bench]", str),
+        repeats=_opt(b, "repeats", "[bench]", int, 2),
+        repeat_delay_s=_opt(b, "repeat_delay_s", "[bench]", float, 600.0),
+        timeout_s=_opt(b, "timeout_s", "[bench]", float, 900.0),
+        truth=_opt(b, "truth", "[bench]", str),
+    )
+    if bench.mode not in MODES:
+        raise ConfigError(f"[bench] mode must be `detail` or `list`, not `{bench.mode}`")
+    if not 1 <= bench.repeats <= 20:
+        raise ConfigError("[bench] repeats must be 1..20")
+    if not 0 <= bench.repeat_delay_s <= 86400 or not 10 <= bench.timeout_s <= 86400:   # also refuses nan and inf
+        raise ConfigError("[bench] repeat_delay_s must be 0..86400 and timeout_s 10..86400")
+    for k in ("inputs", "truth"):
+        if "\0" in (getattr(bench, k) or ""):
+            raise ConfigError(f"[bench] {k}: the path contains a NUL character")
+    fields_raw = _need(raw, "fields", path.name, dict)
+    if not fields_raw:
+        raise ConfigError("[fields]: declare at least one field")
+    fields = {n: _field(n, s) for n, s in fields_raw.items()}
+    if bench.key and bench.key not in fields:
+        raise ConfigError(f"[bench] key `{bench.key}` is not declared in [fields]")
+    scr_raw = _need(raw, "scraper", path.name, list)
+    scrapers = [_scraper(i, s) for i, s in enumerate(scr_raw)]
+    names = [s.name for s in scrapers]
+    if len(set(names)) != len(names):
+        raise ConfigError("two scrapers share a name")
+    for s in scrapers:
+        for k in s.map:
+            if k not in fields:
+                raise ConfigError(f"scraper \"{s.name}\": map.{k} is not a declared field")
+    if inputs is None:
+        inputs = read_inputs((path.parent / bench.inputs).resolve())
+    cfg = Config(path=path, bench=bench, fields=fields, scrapers=scrapers, inputs=inputs, raw=raw)
+    if bench.repeats < MIN_GRADED_REPEATS:
+        cfg.warnings.append(f"repeats = {bench.repeats}: no grade (needs {MIN_GRADED_REPEATS})")
+    if len(inputs) < MIN_GRADED_INPUTS:
+        cfg.warnings.append(f"{len(inputs)} inputs: no grade (needs {MIN_GRADED_INPUTS})")
+    if bench.repeats > 1 and bench.repeat_delay_s == 0:
+        cfg.warnings.append("repeat_delay_s = 0: caches can make stability and speed look better than they are")
+    for s in scrapers:
+        if not s.input_field and not s.per_input:   # 9 Dec outsider test: this was a warning and gave a silent F
+            raise ConfigError(f"scraper \"{s.name}\": runs once for all inputs, so set input_field = \"<the field of a row "
+                              f"that names its input>\" (e.g. the id or URL you passed in); without it no row can be "
+                              f"linked to an input")
+    return cfg

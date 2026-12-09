@@ -1,0 +1,38 @@
+# Two free scrapers of the same 20 App Store apps, measured the same way.
+# Run it from this folder: scrapeoff run scrapeoff.toml
+config_version = 1
+
+[bench]
+name = "App Store app details: lookup API vs public app page"
+inputs = "apps.txt"        # one App Store id per line; 20 is the least that gets a grade
+mode = "detail"            # one row expected per input
+key = "app_id"             # rows are matched across scrapers and repeats by this field
+repeats = 2                # 2 is the least that gets a grade
+repeat_delay_s = 30        # short for the demo; use 600 or more for a real test (caches flatter a quick repeat)
+timeout_s = 300            # per run
+
+[fields]
+app_id    = { type = "text", required = true }
+title     = { type = "text", required = true }
+rating    = { type = "number", min = 0, max = 5, volatile = true }   # may move between repeats: not the scraper's fault
+developer = { type = "text" }
+price     = { type = "number", min = 0 }                             # number, not money: free apps cost 0 for real
+
+[[scraper]]
+name = "lookup-api"
+command = ["python3", "api.py", "{inputs:lines}"]   # one run for all inputs; on Windows write "python"
+input_field = "id"                                  # the field in each row that names its input
+map = { app_id = "id", title = "name", rating = "stars", developer = "seller", price = "cost" }
+
+[[scraper]]
+name = "app-page"
+command = ["python3", "page.py", "{input}"]         # one run per input: rows link to the input of their run
+map = { app_id = "app", title = "software.name", rating = "software.aggregateRating.ratingValue", developer = "software.author.name", price = "software.offers.price" }
+
+# To add an Apify actor (needs APIFY_TOKEN in the environment; its billed cost goes on the badge):
+# [[scraper]]
+# name = "my-actor"
+# apify = "username/actor-name"
+# input = { appIds = "{inputs:list}" }   # the actor's own input; {inputs:list} becomes a JSON list of the ids
+# input_field = "appId"
+# map = { app_id = "appId", title = "title" }

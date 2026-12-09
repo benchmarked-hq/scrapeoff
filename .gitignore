@@ -1,0 +1,10 @@
+# local runs and build output
+.tmp/
+istoric/
+.venv/
+build/
+dist/
+*.egg-info/
+__pycache__/
+scrapeoff-report/
+public-repo/

@@ -1,0 +1,232 @@
+# scrapeoff
+
+**Put your scrapers in a scrapeoff.**
+
+scrapeoff runs several scrapers on the same inputs and measures them the same way: coverage, filled fields, fake rows
+(block pages, captchas, filler), stability between repeats, disagreement, speed and cost.
+It writes a report with a fixed schema, an A–F grade per scraper and a README badge, and it fails CI when a scraper gets worse.
+A scraper is any program that prints JSON, or an actor on Apify.
+
+![A scrapeoff report: three scrapers side by side with grade, coverage, good rows, fields, stability and cost](https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-light.png)
+
+## Install
+
+```bash
+pip install scrapeoff
+```
+
+Python 3.11 or newer (in a virtual environment, activate it first so the `scrapeoff` command is found). The only dependency is [falseok](https://github.com/benchmarked-hq/falseok), which spots block
+pages and fake "200 OK" content.
+
+## Quick start: no account, no key, no money
+
+The example in [examples/app-store](https://github.com/benchmarked-hq/scrapeoff/tree/main/examples/app-store) compares two free ways to read the same 20 App Store apps: Apple's
+public lookup API (one request for all apps) and the public app page (one request per app). Both are short Python scripts
+that print JSON.
+
+```bash
+git clone https://github.com/benchmarked-hq/scrapeoff
+cd scrapeoff/examples/app-store
+scrapeoff run scrapeoff.toml
+```
+
+It runs each scraper twice, 30 seconds apart. When we ran it (9 Dec 2026, home connection) it took 48 seconds and
+ended with:
+
+```
+lookup-api: A (score 100.0), coverage 1.0, no cost
+app-page: A (score 100.0), coverage 1.0, no cost
+wrote scrapeoff-report/report.json, report.html, report.md, badges, rows.jsonl.gz; spent 0.0000 $ of 5.0 $
+```
+
+Open `scrapeoff-report/report.html` in a browser. Then try the CI gate:
+
+```bash
+scrapeoff check scrapeoff-report/report.json --min-grade B
+```
+
+It prints `ok: lookup-api A; app-page A` and exits 0; a scraper below B would print `FAIL ...` and exit 1.
+
+Your own scrapers: `scrapeoff init --from sample.json` reads the output of one of them (JSON or JSONL) and writes a
+starting `scrapeoff.toml` with the fields, their types and a key. Add your inputs and a second scraper, then run.
+
+## The config file
+
+```toml
+config_version = 1
+
+[bench]
+name = "App Store app details"
+inputs = "apps.txt"        # one input per line (or inputs.jsonl); 20 or more for a grade
+mode = "detail"            # detail: one row per input; list: many rows per input (searches)
+key = "app_id"             # matches rows across scrapers and repeats
+repeats = 2                # 2 or more for a grade
+repeat_delay_s = 600       # pause between repeats; 0 warns (caches flatter the numbers)
+timeout_s = 900            # per run
+# truth = "truth.jsonl"    # optional known values: adds a correctness measure
+
+[fields]
+app_id = { type = "text", required = true }
+title  = { type = "text", required = true }
+rating = { type = "number", min = 0, max = 5, volatile = true }
+# types: text, number, money, url, date, bool, enum (values = [...]), regex (pattern = "...")
+
+[[scraper]]
+name = "lookup-api"
+command = ["python3", "api.py", "{inputs:lines}"]   # a list of arguments, never a shell string
+input_field = "id"                                  # which field of a row names its input (required when one run gets all inputs)
+map = { app_id = "id", title = "name", rating = "stars" }
+cost = { declared_per_1k = 0 }                      # optional, shown as "declared", never on the badge
+
+[[scraper]]
+name = "my-actor"
+apify = "username/actor-name"
+input = { ids = "{inputs:list}" }                   # typed: the list stays a list
+input_field = "appId"
+map = { app_id = "appId", title = "title", rating = "rating.value" }
+```
+
+| Section | Keys |
+|---|---|
+| `[bench]` | `name`, `inputs`, `mode`, `key`, `repeats`, `repeat_delay_s`, `timeout_s`, `truth` |
+| `[fields]` | per field: `type`, `required`, `volatile`, `min`, `max`, `values`, `pattern` |
+| `[[scraper]]` | `name`, then `command` (+ `output_file`) or `apify` (+ `input`, `memory_mb`, `build`); `input_field`, `map`, `rows`, `cost` |
+
+Placeholders: `{input}` (one run per input), `{inputs:list}` (a real list in an Apify input), `{inputs:count}`,
+`{inputs:lines}` (one argument, the inputs joined by newlines): the last three mean one run for all inputs, which then
+needs `input_field`. A field you leave out of `map` is read under its own name. A wrong key, type or placeholder stops the run before any scraper starts. Every key, its default and its
+limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md).
+
+## What the report holds
+
+`scrapeoff run` writes a folder (`scrapeoff-report/` unless you give `--out`):
+
+| File | What |
+|---|---|
+| `report.json` | everything, schema 1: versions, the config (secret-looking values redacted), inputs, every run, every measure with its numerator and denominator, the grade with its reason, disagreements with examples. Keys are only ever added, never renamed: [docs/report-schema.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/report-schema.md) |
+| `report.html` | one page, nothing loaded from outside, with differing values side by side |
+| `report.md` | the summary table and the inputs that failed, for a README or a CI job summary |
+| `badge-<scraper>.svg`, `badge-<scraper>.json` | the badge as an image and as a shields.io endpoint |
+| `rows.jsonl.gz` | every row every scraper returned, linked to its input; its sha256 is in `report.json` |
+
+`scrapeoff report scrapeoff.toml scrapeoff-report` rebuilds the report from the saved rows (for example after fixing a
+`map`) without scraping again.
+
+## The grade and the measures
+
+The grade is about quality only. The price sits next to it, never inside it.
+
+```
+quality = 0.45 × good rows + 0.35 × fields filled + 0.20 × stability      (each 0–100)
+score   = coverage × quality / 100
+```
+
+A from 90, B from 80, C from 70, D from 60, else F. Coverage under 50% caps the grade at D; good rows under 50%, or
+a required field under 50%, is F. No grade at all (with the reason written down) under 20 inputs, under 2 repeats, or
+when the test did not finish.
+
+- **Coverage**: the share of inputs that got at least one good row, over all repeats. A failed run counts as zero.
+- **Good row**: linked to its input, has the key, every required field passes its type, not fake, not a duplicate.
+- **Fields filled**: per field, the share of resolved inputs whose row has a real value of the right type.
+  "N/A", "null", "Loading...", `{{title}}` and a price of 0 are filler, not values.
+- **Fake rows**: block pages, captchas, login walls and "not found" text in any field (20 languages), whole JSON or
+  HTML pasted into a text field, rows that lost most of their usual fields, the same title for different inputs.
+- **Stability**: runs that finished, times the share of values that stayed the same between repeats (fields marked
+  `volatile` are left out).
+- **Disagreement**: with two scrapers, how often they differ per field; with three or more, who leaves the majority.
+  Not part of the grade: a majority is not the truth.
+- **Speed**: total run time and inputs resolved per minute. **Cost**: per 1,000 resolved inputs.
+
+The exact rules: [docs/measures.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md). How two values are compared (number tolerance, currencies,
+tracking parameters in URLs, dates): [docs/agreement.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/agreement.md).
+
+## Badges
+
+![Two scrapeoff badges: grade, coverage, cost per 1,000 and sample size](https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badges-light.png)
+
+Each scraper gets a badge like `scrapeoff · app-page | A · 100% covered · n=40`. The cost appears on it only when it was
+billed by a platform (Apify), never when it was declared.
+
+- `badge-<scraper>.svg`: a plain image. Commit it next to your README when the result will not change.
+- `badge-<scraper>.json`: a [shields.io endpoint](https://shields.io/badges/endpoint-badge). Commit this one when
+  you rerun the test on a schedule: the job recommits the file and the badge follows.
+
+```markdown
+![scrapeoff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/OWNER/REPO/main/badges/badge-my-scraper.json)
+```
+
+`scrapeoff badge report.json [--endpoint] [--out folder]` writes them again from a report.
+
+## In CI
+
+```bash
+scrapeoff check scrapeoff-report/report.json --min-grade B --baseline last/report.json
+```
+
+Exit 0 passes, 1 fails. It fails when a grade is below `--min-grade`, when a grade fell since the baseline report,
+when the score or the coverage fell more than `--max-drop` points (default 5), or when the test did not finish. A
+missing baseline file passes with a note (the first run). `--scraper NAME` checks one scraper; `--allow-ungraded` lets
+an ungraded scraper pass `--min-grade`.
+
+On GitHub, the [scrapeoff action](https://github.com/benchmarked-hq/scrapeoff-action) does the run, the check against the last good report, the job
+summary, the report artifact and the badge commit on a schedule.
+
+## verify
+
+```bash
+scrapeoff verify scrapeoff-report/report.json
+```
+
+Recomputes every measure, the grade and the disagreement from the embedded config and the rows, and checks the rows
+file against its fingerprint. For Apify runs it also downloads each dataset again by its id and compares the rows, and
+reads each run's cost again (that needs the run owner's `APIFY_TOKEN`; without it the cost is "unchecked", not failed).
+`--offline` skips Apify. Command scrapers are marked `self-reported`: their rows cannot be fetched again by anyone
+else, so only the arithmetic can be verified.
+
+## Apify actors
+
+```bash
+export APIFY_TOKEN=...          # from your Apify account settings; read only from the environment
+scrapeoff run scrapeoff.toml --max-cost 1
+```
+
+- `--max-cost` is the money cap for the whole test in USD (default 5, at most 1000). scrapeoff shares it out between
+  the runs and sends each share to Apify as the run's `maxTotalChargeUsd`, so Apify enforces it. A run that hit its cap
+  is marked `budget_stopped` and the test gets no grade.
+- The cost is what Apify billed for the run (`basis: billed`), read again at least 60 seconds after the last run ended,
+  because the first figures are provisional. Every raw figure is kept, so the sum can be redone:
+  [docs/cost.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/cost.md).
+- When you run your own actor, Apify bills you platform usage, not the event prices a buyer would pay. Compare your
+  actor's price with others' by running theirs.
+- Ctrl-C stops the running Apify run and writes a partial report with no grade.
+
+## Privacy and secrets
+
+- `rows.jsonl.gz` holds every row the scrapers returned. If they scrape people (names, profiles, contacts), so does
+  this file: publish it only when you own the data. `report.json` holds a few example values too.
+- Keys are read only from environment variables, never from files. Config values whose name looks secret (token,
+  secret, password, api key, auth, cookie, session) are written as `[redacted]`.
+- Before writing anything, scrapeoff searches every output (report, HTML, Markdown, badges, rows) for the value of every
+  environment variable whose name looks secret (`TOKEN`, `SECRET`, `PASSW`, `API_KEY`, `AUTH`, `COOKIE`; values of
+12 characters or more). If one is found, it refuses to write and exits with code 3.
+
+## Honest limits
+
+- scrapeoff measures, it never gets around blocks. A blocked scraper is a measured result.
+- A scraper that fills most fields from a list page and only one field from a detail page hides a blocked detail page:
+  the row still looks full, and only the block phrases can catch it.
+- Fake-row detection is rules, not magic: a block page in a language or wording it does not know can pass as a real row.
+  How it was measured: [docs/measures.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md).
+- A short `repeat_delay_s` lets caches make stability and speed look better than they are. The example uses 30 seconds
+  to be quick; a real test should wait 10 minutes or more.
+- A majority is not the truth: two copies of one source agree with each other.
+- Commands run without a shell, with a timeout that stops the whole process group and a cap on output. A child process
+  that leaves the group (`setsid`) survives the timeout; scrapeoff itself still stops on time.
+  On Windows only the command itself is stopped, not its children (not tested on Windows).
+- Command scrapers are self-reported, and their cost is whatever you declare.
+- The billed cost is checked against each run's final figure on Apify, not against your monthly invoice
+  ([docs/cost.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/cost.md)).
+
+## License
+
+MIT, see [LICENSE](https://github.com/benchmarked-hq/scrapeoff/blob/main/LICENSE). Made by [Benchmarked](https://benchmarked.website).

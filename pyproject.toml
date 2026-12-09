@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scrapeoff"
+version = "0.1.0"
+description = "Put your scrapers in a scrapeoff: run them on the same inputs and measure cost, coverage, fields, fake rows and stability."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+authors = [{name = "Benchmarked"}]
+keywords = ["scraping", "web-scraping", "benchmark", "data-quality", "apify"]
+dependencies = ["falseok>=0.7,<0.8"]
+
+[project.urls]
+Homepage = "https://benchmarked.website"
+Repository = "https://github.com/benchmarked-hq/scrapeoff"
+Issues = "https://github.com/benchmarked-hq/scrapeoff/issues"
+
+[project.scripts]
+scrapeoff = "scrapeoff.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["scrapeoff*"]
