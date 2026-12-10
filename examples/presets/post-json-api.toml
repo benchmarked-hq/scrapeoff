@@ -1,0 +1,33 @@
+# Worked example: generic `runner = "http"` for a POST JSON-to-markdown scraping API
+# Export the key before running: export API_KEY="your-key"
+# The cost line below is an example price: replace it with your plan's.
+config_version = 1
+
+[bench]
+name = "Page extraction with generic HTTP runner (POST JSON example)"
+inputs = "urls.txt"
+mode = "page"
+key = "url"
+repeats = 2
+repeat_delay_s = 60
+sla_s = 15.0
+
+[fields]
+url = { type = "url", required = true }
+content = { type = "document", required = true }
+status = { type = "number" }
+
+[[scraper]]
+name = "markdown-api"
+runner = "http"
+url = "https://api.example.com/v1/scrape"
+method = "POST"
+headers = { Authorization = "Bearer ${API_KEY}", "Content-Type" = "application/json" }
+json_body = { url = "{input}", formats = ["markdown"], maxAge = 0 }
+extract_path = "data.markdown"
+content_field = "content"
+input_field = "url"
+format = "markdown"
+concurrency = 4
+rate_limit_rps = 2.0
+cost = { per_request = 0.001 }

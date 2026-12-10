@@ -82,25 +82,31 @@ class Step4Core(unittest.TestCase):
     def test_run_writes_everything(self):
         self.assertEqual(self.code, 0, self.err)
         names = {p.name for p in (self.d / "out").iterdir()}
-        for f in ("report.json", "report.html", "report.md", "rows.jsonl.gz", "badge-good.svg", "badge-weak.json"):
+        for f in ("report.json", "inputs.jsonl.gz", "report.html", "report.md", "rows.jsonl.gz", "badge-good.svg", "badge-weak.json"):
             self.assertIn(f, names)
         self.assertNotIn("runs.json", names)
         r = self.rep
-        self.assertEqual(r["schema"], 1)
+        self.assertEqual(r["schema"], 2)
         self.assertTrue(r["complete"])
         self.assertEqual(r["scrapers"]["good"]["grade"]["letter"], "A")
         self.assertEqual(r["scrapers"]["good"]["label"], "self-reported")
         self.assertEqual(r["scrapers"]["good"]["cost"]["basis"], "declared")
         self.assertLess(r["scrapers"]["weak"]["coverage"]["value"], 0.7)
-        missed = [i for i in r["scrapers"]["weak"]["inputs"] if i["state"] == "missed"]
+        inp_rows = [json.loads(l) for l in gzip.decompress((self.d / "out" / "inputs.jsonl.gz").read_bytes()).decode().splitlines() if l]
+        missed = [i for i in inp_rows if i["scrapers"]["weak"]["state"] == "missed"]
         self.assertEqual(len(missed), len(range(0, N, 3)))
         self.assertEqual(len(r["runs"]), 4)
         self.assertTrue(all(x["rows_fingerprint"].startswith("sha256:") for x in r["runs"]))
 
-    def _copy(self, rep=None, rows=None):
+    def _copy(self, rep=None, rows=None, inputs_gz=None):
         t = Path(tempfile.mkdtemp(dir=self.d))
         (t / "report.json").write_text(json.dumps(rep if rep is not None else self.rep))
         (t / "rows.jsonl.gz").write_bytes(rows if rows is not None else (self.d / "out" / "rows.jsonl.gz").read_bytes())
+        src_inp = self.d / "out" / "inputs.jsonl.gz"
+        if inputs_gz is not None:
+            (t / "inputs.jsonl.gz").write_bytes(inputs_gz)
+        elif src_inp.exists():
+            (t / "inputs.jsonl.gz").write_bytes(src_inp.read_bytes())
         return t / "report.json"
 
     def test_verify_accepts_and_rejects(self):
@@ -114,7 +120,7 @@ class Step4Core(unittest.TestCase):
             lambda r: r["disagreement"]["fields"]["title"].__setitem__("compared", 3),
             lambda r: r["runs"][1].__setitem__("row_count", 1),
             lambda r: r["money"].__setitem__("spent_usd", 0.5),
-            lambda r: r["inputs"]["values"][0].__setitem__("value", "other"),
+            lambda r: r["inputs"].__setitem__("file_fingerprint", "sha256:0000"),
         ]
         for i, t in enumerate(tamper):
             rep = copy.deepcopy(self.rep)

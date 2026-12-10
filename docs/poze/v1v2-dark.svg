@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="536" viewBox="0 0 880 536" role="img" aria-label="scrapeoff 2.0 vs 0.1.1 on the same 100,000 Hacker News posts">
+<rect x="0.5" y="0.5" width="879" height="535" rx="14" fill="#15181C" stroke="#30353D"/>
+<text x="36" y="46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="12" font-weight="400" fill="#FF8A4C" text-anchor="start">— 2.0 VS 0.1.1 · SAME 100,000 HN POSTS · SAME MACHINE</text>
+<text x="36" y="82" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#FAFAF7" text-anchor="start">Grading 7.9× faster, 9.5× less memory, a 975× smaller report.</text>
+<rect x="36" y="104" width="12" height="12" rx="3" fill="#5A616B"/>
+<text x="56" y="115" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">0.1.1</text>
+<rect x="116" y="104" width="12" height="12" rx="3" fill="#FF8A4C"/>
+<text x="136" y="115" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">2.0</text>
+<text x="36" y="160" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#FAFAF7" text-anchor="start">scrapeoff report</text>
+<text x="36" y="180" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">grade 377,788 rows</text>
+<rect x="280" y="146" width="470" height="14" rx="4" fill="#2A2F36"/><rect x="280" y="146" width="470" height="14" rx="4" fill="#5A616B"/>
+<text x="760" y="158" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">55 s</text>
+<rect x="280" y="166" width="59.2" height="14" rx="4" fill="#FF8A4C"/>
+<text x="349.1788321167883" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FAFAF7" text-anchor="start">6.9 s</text>
+<text x="844" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FF8A4C" text-anchor="end">7.9× faster</text>
+<text x="36" y="218" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#FAFAF7" text-anchor="start">verify --offline</text>
+<text x="36" y="238" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">recompute every number</text>
+<rect x="280" y="204" width="470" height="14" rx="4" fill="#2A2F36"/><rect x="280" y="204" width="470" height="14" rx="4" fill="#5A616B"/>
+<text x="760" y="216" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">54 s</text>
+<rect x="280" y="224" width="71.7" height="14" rx="4" fill="#FF8A4C"/>
+<text x="361.7095588235294" y="236" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FAFAF7" text-anchor="start">8.3 s</text>
+<text x="844" y="236" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FF8A4C" text-anchor="end">6.6× faster</text>
+<text x="36" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#FAFAF7" text-anchor="start">full run</text>
+<text x="36" y="296" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">scrapers replay saved rows</text>
+<rect x="280" y="262" width="470" height="14" rx="4" fill="#2A2F36"/><rect x="280" y="262" width="470" height="14" rx="4" fill="#5A616B"/>
+<text x="760" y="274" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">60 s</text>
+<rect x="280" y="282" width="92.6" height="14" rx="4" fill="#FF8A4C"/>
+<text x="382.58764607679467" y="294" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FAFAF7" text-anchor="start">12 s</text>
+<text x="844" y="294" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FF8A4C" text-anchor="end">5.1× faster</text>
+<text x="36" y="334" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#FAFAF7" text-anchor="start">peak memory</text>
+<text x="36" y="354" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">scrapeoff report</text>
+<rect x="280" y="320" width="470" height="14" rx="4" fill="#2A2F36"/><rect x="280" y="320" width="470" height="14" rx="4" fill="#5A616B"/>
+<text x="760" y="332" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">1.3 GB</text>
+<rect x="280" y="340" width="49.5" height="14" rx="4" fill="#FF8A4C"/>
+<text x="339.4736842105263" y="352" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FAFAF7" text-anchor="start">0.14 GB</text>
+<text x="844" y="352" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FF8A4C" text-anchor="end">9.5× less</text>
+<text x="36" y="392" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#FAFAF7" text-anchor="start">report.json</text>
+<text x="36" y="412" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">per-input data in inputs.jsonl.gz (723 KB)</text>
+<rect x="280" y="378" width="470" height="14" rx="4" fill="#2A2F36"/><rect x="280" y="378" width="470" height="14" rx="4" fill="#5A616B"/>
+<text x="760" y="390" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#B4B8BF" text-anchor="start">23.6 MB</text>
+<rect x="280" y="398" width="3.0" height="14" rx="4" fill="#FF8A4C"/>
+<text x="293.0" y="410" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FAFAF7" text-anchor="start">25 KB</text>
+<text x="844" y="410" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="700" fill="#FF8A4C" text-anchor="end">975× less</text>
+<rect x="36" y="444" width="808" height="1" fill="#30353D"/>
+<rect x="36" y="462" width="180" height="58" rx="10" fill="#1F242B" stroke="#30353D"/>
+<text x="52" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" fill="#FAFAF7" text-anchor="start">25</text>
+<text x="52" y="512" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">bugs fixed, each with a test</text>
+<rect x="230" y="462" width="180" height="58" rx="10" fill="#1F242B" stroke="#30353D"/>
+<text x="246" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" fill="#FAFAF7" text-anchor="start">206</text>
+<text x="246" y="512" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">tests pass</text>
+<rect x="424" y="462" width="400" height="58" rx="10" fill="#1F242B" stroke="#30353D"/>
+<text x="440" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="700" fill="#FAFAF7" text-anchor="start">0 unexplained</text>
+<text x="440" y="512" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#B4B8BF" text-anchor="start">changed numbers: every one is a documented fix</text>
+</svg>

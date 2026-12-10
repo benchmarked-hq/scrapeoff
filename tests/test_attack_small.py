@@ -162,7 +162,9 @@ class AttackSmall(unittest.TestCase):
     def test_secret_in_rows_is_refused(self):
         code, out, err = self.run_cfg(toml("secret_rows"))
         self.assertEqual(code, 3, err)
-        self.assertFalse((self.d / "out" / "rows.jsonl.gz").exists())
+        # Schema 2 (docs/v2-schema2.md #7): refuse report.json, redact secret in place, preserve raw rows
+        self.assertFalse((self.d / "out" / "report.json").exists())
+        self.assertTrue((self.d / "out" / "rows.jsonl.gz").exists())
         self.no_secret_anywhere(out, err)
 
     def test_secret_in_scraper_stderr_never_printed(self):
@@ -189,12 +191,13 @@ class AttackSmall(unittest.TestCase):
             return r
 
         def with_inputs(r):
-            r["inputs"]["values"][0] = "x"
+            r["inputs"]["file"] = 123
             return r
 
         def with_grade(r):
             r["scrapers"]["g"]["grade"] = "A"
             return r
+        inputs_gz = (self.d / "out" / "inputs.jsonl.gz").read_bytes() if (self.d / "out" / "inputs.jsonl.gz").exists() else None
         reports = {"deep": b'{"schema": 1, "x": ' + b"[" * 100000 + b"]" * 100000 + b"}",
                    "run is a string": json.dumps(with_run(json.loads(json.dumps(good)))).encode(),
                    "input value is a string": json.dumps(with_inputs(json.loads(json.dumps(good)))).encode(),
@@ -208,6 +211,8 @@ class AttackSmall(unittest.TestCase):
             n += 1
             (d / "report.json").write_bytes(data)
             (d / "rows.jsonl.gz").write_bytes(bad_rows.get(name, rows))
+            if inputs_gz is not None:
+                (d / "inputs.jsonl.gz").write_bytes(inputs_gz)
             (d / "file").write_text("x")
             for argv in (["check", str(d / "report.json"), "--min-grade", "B"], ["verify", str(d / "report.json"), "--offline"],
                          ["badge", str(d / "report.json")], ["badge", str(d / "report.json"), "--out", str(d / "file")]):

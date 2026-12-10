@@ -1,0 +1,31 @@
+# Worked example: generic `runner = "http"` for a GET URL-template markdown reader API
+# Optional key: export READER_API_KEY="your-key"
+# The cost line below is an example price: replace it with your plan's.
+config_version = 1
+
+[bench]
+name = "Page extraction with generic HTTP runner (GET template example)"
+inputs = "urls.txt"
+mode = "page"
+key = "url"
+repeats = 2
+repeat_delay_s = 60
+sla_s = 15.0
+
+[fields]
+url = { type = "url", required = true }
+content = { type = "document", required = true }
+status = { type = "number" }
+
+[[scraper]]
+name = "reader-api"
+runner = "http"
+url = "https://reader.example.com/{input}"
+method = "GET"
+headers = { Authorization = "Bearer ${READER_API_KEY}", Accept = "text/markdown" }
+content_field = "content"
+input_field = "url"
+format = "markdown"
+concurrency = 4
+rate_limit_rps = 5.0
+cost = { per_200 = 0.0005 }

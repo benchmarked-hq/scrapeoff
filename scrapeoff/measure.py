@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from .config import Config, ScraperSpec
 from . import blocks
 from .fields import check, is_filler, is_url
-from .link import norm_text
+from .link import norm_text, norm_url
+from .runners.apify import APIFY_COST_BASES
+from .stats import latency_percentiles, wilson_ci
 from .util import get_path
 
 CONSTANT_SHARE = 0.30        # one value on more than 30% of rows
@@ -21,6 +23,9 @@ CONSTANT_MIN_ROWS = 10       # ... only judged from this many rows on
 LONG_TEXT = 40               # the constant rule only looks at values at least this long
 REPEATED_TITLE_INPUTS = 3    # detail mode: the same title answering >= 3 different inputs
 TITLE_FIELDS = ("title", "name")
+TITLE_LIKE = frozenset(("title", "name", "headline"))
+_TITLE_SUFFIXES = ("_title", "_name", "_headline", "Title", "Name", "Headline")
+WEAK_TITLE_SHARE = 0.05      # corroborated weak block-title hits only fire if repeated on >= 5% of run rows
 ERROR_KEYS = ("error", "errorMessage", "error_message", "#error", "errors")
 MAX_SCAN_DEPTH = 4
 USUAL_SHARE = 0.50           # a field this scraper fills on >= half of its rows is "usual" for it (blocks on up to half of
@@ -88,7 +93,11 @@ def view_rows(cfg: Config, scraper: ScraperSpec, rows: list[dict]) -> list[RowVi
         valid = {f: check(vals[f], spec) for f, spec in cfg.fields.items()}
         key = None
         if cfg.bench.key and valid[cfg.bench.key][0]:
-            key = norm_text(vals[cfg.bench.key])
+            kv = vals[cfg.bench.key]
+            if cfg.fields[cfg.bench.key].type == "url":
+                key = norm_url(kv) or norm_text(kv)
+            else:
+                key = norm_text(kv)
         out.append(RowView(r["run"], r["scraper"], r["repeat"], r["input_index"], raw, vals, valid, key))
     return out
 
@@ -96,29 +105,78 @@ def view_rows(cfg: Config, scraper: ScraperSpec, rows: list[dict]) -> list[RowVi
 def mark_fakes(cfg: Config, views: list[RowView]) -> None:
     """Fake rows: a block page or placeholder stored as if it were data. Reasons are listed per row."""
     rx = _block_regex()
+    check_block = blocks.make_checker(rx)
     detail = cfg.bench.mode == "detail"
+    spec_by_name = {s.name: s for s in cfg.scrapers}
+    scraper = spec_by_name.get(views[0].scraper) if views else None
+    input_field = getattr(scraper, "input_field", None) if scraper else None
+    title_raw_keys = set(TITLE_LIKE)
+    if scraper:
+        for f in TITLE_LIKE:
+            if f in cfg.fields:
+                p = scraper.field_path(f)
+                if p and "." not in p:
+                    title_raw_keys.add(p)
+    deferred_weak_title: dict[int, list[tuple[RowView, str]]] = defaultdict(list)
+
     for v in views:
-        strong = weak = None
+        strong = weak_other = weak_title = None
         rich = False
-        for s in _strings(v.raw):
-            h = blocks.hit(s, rx)
-            if h is None:
-                rich = rich or (len(s) >= blocks.RICH_TEXT and not is_url(s))
-            elif h[0] == "strong":
-                strong = strong or h[1]
+        for k, val in v.raw.items():
+            if isinstance(val, str):
+                h = check_block(val)
+                if h is None:
+                    rich = rich or (len(val) >= blocks.RICH_TEXT and not is_url(val))
+                elif h[0] == "strong":
+                    strong = h[1]
+                    break
+                elif k in title_raw_keys or (isinstance(k, str) and k.endswith(_TITLE_SUFFIXES)):
+                    weak_title = weak_title or h[1]
+                else:
+                    weak_other = weak_other or h[1]
+            elif isinstance(val, (dict, list)):
+                for s in _strings(val, 1):
+                    h = check_block(s)
+                    if h is None:
+                        rich = rich or (len(s) >= blocks.RICH_TEXT and not is_url(s))
+                    elif h[0] == "strong":
+                        strong = h[1]
+                        break
+                    else:
+                        weak_other = weak_other or h[1]
+                if strong is not None:
+                    break
+        if strong:
+            v.fake.append(f"block_text:{strong[:40]}")
+        elif weak_other and not rich:
+            v.fake.append(f"block_text:{weak_other[:40]}")
+        elif weak_title and not rich:
+            other_valid_non_key = 0
+            other_valid_text = 0
+            for f, sp in cfg.fields.items():
+                if f == cfg.bench.key or f in TITLE_LIKE:
+                    continue
+                if v.valid[f][0]:
+                    other_valid_non_key += 1
+                    if sp.type == "text":
+                        other_valid_text += 1
+            if other_valid_text >= 1 or other_valid_non_key >= 2:
+                deferred_weak_title[v.run].append((v, weak_title))
             else:
-                weak = weak or h[1]
-        if strong or (weak and not rich):
-            v.fake.append(f"block_text:{(strong or weak)[:40]}")
+                v.fake.append(f"block_text:{weak_title[:40]}")
         for f, spec in cfg.fields.items():
             val = v.values.get(f)
-            if spec.type == "text" and isinstance(val, str) and blocks.is_markup(val):
+            if spec.type == "text" and isinstance(val, str) and blocks.is_fake_markup(
+                val, is_title=(f in TITLE_LIKE), check_block=check_block
+            ):
                 v.fake.append(f"markup:{f}")
                 break
         if detail and v.input_index is not None:
             inp = norm_text(cfg.inputs[v.input_index].value)
             for f, spec in cfg.fields.items():
                 if f == cfg.bench.key or spec.type not in ("text",):
+                    continue
+                if input_field and (f == input_field or (scraper and scraper.field_path(f) == input_field)):
                     continue
                 val = v.values.get(f)
                 if isinstance(val, str) and norm_text(val) == inp:
@@ -128,7 +186,21 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
     by_run = defaultdict(list)
     for v in views:
         by_run[v.run].append(v)
-    for run_views in by_run.values():
+    for run_idx, run_views in by_run.items():
+        # Corroborated weak-title hits only fire if the same block title repeats across >=3 inputs and >=5% of run rows.
+        if run_idx in deferred_weak_title:
+            wt_inputs: dict[str, set[int]] = defaultdict(set)
+            wt_rows: dict[str, list[tuple[RowView, str]]] = defaultdict(list)
+            for v, hit_txt in deferred_weak_title[run_idx]:
+                nk = norm_text(hit_txt)
+                if v.input_index is not None:
+                    wt_inputs[nk].add(v.input_index)
+                wt_rows[nk].append((v, hit_txt))
+            min_share = WEAK_TITLE_SHARE * len(run_views)
+            for nk, items in wt_rows.items():
+                if len(wt_inputs[nk]) >= REPEATED_TITLE_INPUTS and len(items) >= min_share:
+                    for v, hit_txt in items:
+                        v.fake.append(f"block_text:{hit_txt[:40]}")
         if len(run_views) < CONSTANT_MIN_ROWS:
             continue
         for f, spec in cfg.fields.items():
@@ -146,30 +218,64 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
         if detail:
             title = next((f for f in TITLE_FIELDS if f in cfg.fields), None)
             if title:
+                other_fields = [f for f in cfg.fields if f != cfg.bench.key and f != title]
                 inputs_by_title = defaultdict(set)
+                rows_by_title = defaultdict(list)
                 for v in run_views:
                     t = v.values.get(title)
                     if isinstance(t, str) and not is_filler(t) and v.input_index is not None:
-                        inputs_by_title[norm_text(t)].add(v.input_index)
+                        nt = norm_text(t)
+                        inputs_by_title[nt].add(v.input_index)
+                        rows_by_title[nt].append(v)
                 for t, idx in inputs_by_title.items():
                     if len(idx) >= REPEATED_TITLE_INPUTS:
-                        for v in run_views:
-                            if isinstance(v.values.get(title), str) and norm_text(v.values[title]) == t:
+                        # Real distinct submissions/jobs/variants sharing a title differ in other declared fields.
+                        # Only flag when other non-key fields are missing or identical across the group.
+                        first_sig = None
+                        distinct_other = False
+                        for v in rows_by_title[t]:
+                            sig = tuple(norm_text(v.values[f]) if v.valid[f][0] else None for f in other_fields)
+                            if first_sig is None:
+                                first_sig = sig
+                            elif sig != first_sig:
+                                distinct_other = True
+                                break
+                        if not distinct_other:
+                            for v in rows_by_title[t]:
                                 v.fake.append(f"repeated_title:{title}")
 
 
 def mark_hollow(cfg: Config, views: list[RowView]) -> None:
-    """A hollow row lacks most of the fields this scraper fills on >= USUAL_SHARE of its rows: what a block, login or
-    error page looks like once parsed, in any language. Judged per scraper, from HOLLOW_MIN_ROWS rows on."""
-    if len(views) < HOLLOW_MIN_ROWS:
+    """A hollow row lacks most of the usual fields of populated rows without filling subtype-specific fields.
+
+    Schema 2: computes usual fields over populated rows (>= HOLLOW_MIN_FIELDS valid fields) so hollow detection
+    stays active above 50% block rate, and exempts valid minority subtypes on polymorphic schemas.
+    """
+    n = len(views)
+    if n < HOLLOW_MIN_ROWS:
         return
-    usual = [f for f in cfg.fields if sum(1 for v in views if v.valid[f][0]) >= USUAL_SHARE * len(views)]
+    fnames = list(cfg.fields)
+    counts = [sum(1 for f in fnames if v.valid[f][0]) for v in views]
+    populated = [v for v, c in zip(views, counts) if c >= HOLLOW_MIN_FIELDS]
+    if len(populated) >= max(3, int(0.10 * n)):
+        ref = populated
+    else:
+        ref = views
+    usual = [f for f in fnames if sum(1 for v in ref if v.valid[f][0]) >= USUAL_SHARE * len(ref)]
     if len(usual) < HOLLOW_MIN_FIELDS:
         return
-    for v in views:
-        missing = sum(1 for f in usual if not v.valid[f][0])
-        if missing * 2 > len(usual):
-            v.fake.append(f"hollow:{len(usual) - missing}/{len(usual)}")
+    usual_set = set(usual)
+    subtype_min = max(3, int(0.05 * n))
+    subtype_fields = [
+        f for f in fnames
+        if f not in usual_set and sum(1 for v in views if v.valid[f][0]) >= subtype_min
+    ]
+    for v, total_filled in zip(views, counts):
+        u_filled = sum(1 for f in usual if v.valid[f][0])
+        if u_filled * 2 < len(usual):
+            if total_filled >= HOLLOW_MIN_FIELDS and any(v.valid[f][0] for f in subtype_fields):
+                continue
+            v.fake.append(f"hollow:{u_filled}/{len(usual)}")
 
 
 def mark_good(cfg: Config, views: list[RowView]) -> None:
@@ -187,7 +293,15 @@ def mark_good(cfg: Config, views: list[RowView]) -> None:
                   and all(v.valid[f][0] for f in required))
 
 
-def measure_scraper(cfg: Config, scraper: ScraperSpec, runs: list[dict], views: list[RowView]) -> dict:
+def measure_scraper(
+    cfg: Config,
+    scraper: ScraperSpec,
+    runs: list[dict],
+    views: list[RowView],
+    *,
+    oracle_by_slot: dict | None = None,
+    best_good_per_ri: dict | None = None,
+) -> dict:
     n_inputs = len(cfg.inputs)
     repeats = cfg.bench.repeats
     detail = cfg.bench.mode == "detail"
@@ -214,17 +328,42 @@ def measure_scraper(cfg: Config, scraper: ScraperSpec, runs: list[dict], views: 
             den = len(good)
         reasons = Counter(v.valid[f][1] for v in views if not v.valid[f][0])
         fields_out[f] = {**ratio(num, den), "required": spec.required, "failures": dict(sorted(reasons.items()))}
+    # Schema 2: optional fields in fields_filled are scored against what any source (or truth) found,
+    # so legitimately sparse optional fields do not cap a perfect scraper below A.
+    ff_num = 0
+    ff_den = 0
+    for f, spec in cfg.fields.items():
+        ff_num += fields_out[f]["numerator"]
+        if spec.required:
+            ff_den += fields_out[f]["denominator"]
+        elif oracle_by_slot is not None:
+            if detail:
+                ff_den += sum(1 for slot in chosen if f in oracle_by_slot.get(slot, ()))
+            elif cfg.bench.key:
+                ff_den += sum(1 for v in good if f in oracle_by_slot.get((v.repeat, v.key), ()))
+            else:
+                ff_den += sum(1 for v in good if f in oracle_by_slot.get((v.repeat, v.input_index), ()))
+        else:
+            ff_den += fields_out[f]["numerator"]
     fake_reasons = Counter(r.split(":")[0] for v in views for r in v.fake)
     fake_rows = sum(1 for v in views if v.fake)
     fake_examples = [{"input_index": v.input_index, "reasons": v.fake[:3],
                       "values": {f: str(v.values[f])[:120] for f in cfg.fields if v.values[f] is not None}}
                      for v in views if v.fake][:5]
     statuses = Counter(r["status"] for r in my_runs)
-    billed = [r for r in my_runs if r.get("cost", {}).get("basis") == "billed"]
-    cost_usd = round(sum(float(r["cost"].get("usd") or 0) for r in billed), 6) if billed else None
-    basis = "billed" if billed else ("declared" if scraper.declared_per_1k is not None else None)
+    metered_bases = APIFY_COST_BASES | {"http_meter"}
+    apify_runs = [r for r in my_runs if r.get("cost", {}).get("basis") in metered_bases]
+    cost_usd = round(sum(float(r["cost"].get("usd") or 0) for r in apify_runs), 6) if apify_runs else None
+    if apify_runs:
+        bases = {r["cost"]["basis"] for r in apify_runs}
+        basis = "billed" if bases == {"billed"} else next(iter(sorted(bases)))
+    elif scraper.declared_per_1k is not None:
+        basis = "declared"
+    else:
+        basis = None
     if basis == "declared":
-        cost_usd = round(scraper.declared_per_1k * covered_n / 1000, 6)
+        attempted = sum(1 if r.get("input_index") is not None else n_inputs for r in my_runs) if my_runs else (n_inputs * repeats)
+        cost_usd = round(scraper.declared_per_1k * attempted / 1000, 6)
     duration = sum(float(r.get("duration_s") or 0) for r in my_runs)
     unique_good = len(good)
     req = [fields_out[f]["value"] for f, s in cfg.fields.items() if s.required and fields_out[f]["value"] is not None]
@@ -243,17 +382,43 @@ def measure_scraper(cfg: Config, scraper: ScraperSpec, runs: list[dict], views: 
                 e = next((str(v.raw[k])[:200] for k in ERROR_KEYS if v.raw.get(k)), "error row")
                 if e not in per_in[v.input_index]["errors"]:
                     per_in[v.input_index]["errors"].append(e)
+    run_durs: list[float] = []  # latența e pe rulare, nu suma pe intrare
     for r in my_runs:
         i = r.get("input_index")
         if i is None or not 0 <= i < n_inputs:
             continue
         if r.get("duration_s") is not None:
+            run_durs.append(float(r["duration_s"]))
             per_in[i]["duration_s"] = round((per_in[i]["duration_s"] or 0) + float(r["duration_s"]), 3)
         if r["status"] != "ok" and len(per_in[i]["errors"]) < 3:
             per_in[i]["errors"].append(f"run {r['status']}" + (f": {str(r['error'])[:200]}" if r.get("error") else ""))
     for d in per_in:
         d["state"] = "resolved" if d["resolved"] == repeats else ("partial" if d["resolved"] else "missed")
-    return {
+    lat_samples: list[float] = list(run_durs)
+    if not lat_samples:
+        for v in views:
+            lv = v.raw.get("seconds")
+            if lv is None:
+                lv = v.raw.get("latency_s")
+            if lv is None and v.raw.get("latency_ms") is not None:
+                try:
+                    lv = float(v.raw["latency_ms"]) / 1000.0
+                except (TypeError, ValueError):
+                    lv = None
+            if isinstance(lv, (int, float)) and not isinstance(lv, bool):
+                lat_samples.append(float(lv))
+    lat_stats = latency_percentiles(lat_samples)
+    speed_out: dict = {
+        "duration_s": round(duration, 3),
+        "inputs_per_min": round(covered_n / (duration / 60), 3) if duration else None,
+    }
+    if lat_stats is not None:
+        speed_out["latency_s"] = lat_stats
+    cov_m = ratio(covered_n, n_inputs * repeats)
+    cov_m["wilson_95"] = wilson_ci(covered_n, n_inputs * repeats)
+    gr_m = ratio(unique_good, rows_total - error_rows)
+    gr_m["wilson_95"] = wilson_ci(unique_good, rows_total - error_rows)
+    out = {
         "scraper": scraper.name,
         "kind": scraper.kind,
         "verifiable": scraper.kind == "apify",
@@ -261,22 +426,29 @@ def measure_scraper(cfg: Config, scraper: ScraperSpec, runs: list[dict], views: 
         "rows": {"returned": rows_total, "linked": sum(1 for v in views if v.input_index is not None),
                  "good": unique_good, "duplicates": sum(1 for v in views if v.duplicate), "fake": fake_rows,
                  "error_rows": error_rows},
-        "coverage": ratio(covered_n, n_inputs * repeats),
-        "good_rows": ratio(unique_good, rows_total - error_rows),
+        "coverage": cov_m,
+        "good_rows": gr_m,
         "fake_rows": {**ratio(fake_rows, rows_total), "by_reason": dict(sorted(fake_reasons.items())),
                       "examples": fake_examples},
         "fields": fields_out,
-        "fields_filled": ratio(sum(fields_out[f]["numerator"] for f in cfg.fields),
-                               sum(fields_out[f]["denominator"] for f in cfg.fields)),
+        "fields_filled": ratio(ff_num, ff_den),
         "required_min": min(req) if req else None,
         "inputs": per_in,
-        "speed": {"duration_s": round(duration, 3),
-                  "inputs_per_min": round(covered_n / (duration / 60), 3) if duration else None},
+        "speed": speed_out,
         "cost": {"basis": basis, "usd": cost_usd,
                  "per_1k_inputs_usd": round(cost_usd / covered_n * 1000, 6) if cost_usd is not None and covered_n else None,
                  "per_1k_good_rows_usd": round(cost_usd / unique_good * 1000, 6) if cost_usd is not None and unique_good else None,
                  "resolved_inputs": covered_n, "small_sample": covered_n < 20},
     }
+    if not detail:
+        good_per_ri = Counter((v.repeat, v.input_index) for v in good)
+        if best_good_per_ri is not None:
+            y_num = sum(good_per_ri.values())
+            y_den = sum(best_good_per_ri.get(ri, cnt) for ri, cnt in good_per_ri.items())
+        else:
+            y_num = y_den = sum(good_per_ri.values())
+        out["yield"] = ratio(y_num, y_den)
+    return out
 
 
 def measure_all(cfg: Config, runs: list[dict], rows: list[dict]) -> dict:
@@ -293,15 +465,43 @@ def measure_all(cfg: Config, runs: list[dict], rows: list[dict]) -> dict:
             elif 0 <= r["run"] < len(runs) and runs[r["run"]].get("input_index") is not None:
                 r = {**r, "input_index": linker.for_run(r["row"], s.input_field, runs[r["run"]]["input_index"])[0]}
         by_scraper[r["scraper"]].append(r)
-    out = {}
+    detail = cfg.bench.mode == "detail"
     views_all = {}
+    oracle_by_slot: dict = defaultdict(set)
+    best_good_per_ri: dict[tuple, int] = {}
     for s in cfg.scrapers:
         views = view_rows(cfg, s, by_scraper.get(s.name, []))
         mark_fakes(cfg, views)
         mark_hollow(cfg, views)
         mark_good(cfg, views)
         views_all[s.name] = views
-        out[s.name] = measure_scraper(cfg, s, runs, views)
+        good = [v for v in views if v.good]
+        if detail:
+            seen_ri = set()
+            for v in good:
+                slot = (v.repeat, v.input_index)
+                if slot in seen_ri:
+                    continue
+                seen_ri.add(slot)
+                for f in cfg.fields:
+                    if v.valid[f][0]:
+                        oracle_by_slot[slot].add(f)
+        else:
+            ri_counts = Counter((v.repeat, v.input_index) for v in good)
+            for ri, cnt in ri_counts.items():
+                if cnt > best_good_per_ri.get(ri, 0):
+                    best_good_per_ri[ri] = cnt
+            for v in good:
+                slot = (v.repeat, v.key) if cfg.bench.key else (v.repeat, v.input_index)
+                for f in cfg.fields:
+                    if v.valid[f][0]:
+                        oracle_by_slot[slot].add(f)
+    out = {}
+    for s in cfg.scrapers:
+        views = views_all[s.name]
+        out[s.name] = measure_scraper(
+            cfg, s, runs, views, oracle_by_slot=oracle_by_slot, best_good_per_ri=best_good_per_ri
+        )
         out[s.name]["falseok_data"] = _falseok_data(cfg, views)
     return {"scrapers": out, "falseok": falseok_identity(), "_views": views_all}
 
@@ -325,35 +525,16 @@ def _falseok_data(cfg: Config, views: list[RowView]) -> list:
 
 def evaluate(cfg: Config, doc: dict, rows: list[dict]) -> dict:
     """Everything the report needs, from a finished run's files: measures, stability, disagreement, correctness, grade."""
-    from .agree import correctness, disagreement, read_truth, stability
-    from .bench import plan_runs
-    from .grade import grade
+    from .engine import evaluate_rows
+    return evaluate_rows(cfg, doc, rows, falseok_id=falseok_identity(), block_rx=_block_regex())
 
-    runs = doc["runs"]
-    m = measure_all(cfg, runs, rows)
-    views = m.pop("_views")
-    planned = len(plan_runs(cfg))
-    complete = (not doc.get("interrupted") and len(runs) == planned
-                and not any(r["status"] == "budget_stopped" for r in runs))
-    truth = None
-    truth_unreadable = None
-    if cfg.bench.truth:
-        tp = (cfg.path.parent / cfg.bench.truth).resolve()
-        try:
-            truth = read_truth(tp, cfg) if tp.is_file() else None
-        except (OSError, UnicodeDecodeError, ValueError, TypeError, AttributeError) as e:
-            truth = None
-            truth_unreadable = f"truth file unreadable: {type(e).__name__}"
-    for s in cfg.scrapers:
-        sm = m["scrapers"][s.name]
-        sm["stability"] = stability(cfg, s.name, runs, views[s.name])
-        if truth is not None:
-            sm["correctness"] = correctness(cfg, views[s.name], truth)
-        sm["grade"] = grade(sm, sm["stability"], inputs=len(cfg.inputs), repeats=cfg.bench.repeats,
-                            complete=complete, falseok=m["falseok"])
-    m["disagreement"] = disagreement(cfg, views)
-    m["complete"] = complete
-    m["runs_planned"] = planned
-    if cfg.bench.truth and truth is None:
-        m["truth_error"] = truth_unreadable or f"truth file not found: {cfg.bench.truth}"
-    return m
+
+def evaluate_stream(cfg: Config, doc: dict, rows_path, *, compact_inputs: bool = False,
+                    known_file_fp: str | None = None, known_run_fps: dict[int, str] | None = None):
+    """Streaming single-pass version of evaluate() reading rows.jsonl.gz directly from disk."""
+    from pathlib import Path
+    from .engine import evaluate_stream as _eval_stream
+    return _eval_stream(
+        cfg, doc, Path(rows_path), falseok_id=falseok_identity(), block_rx=_block_regex(),
+        compact_inputs=compact_inputs, known_file_fp=known_file_fp, known_run_fps=known_run_fps,
+    )

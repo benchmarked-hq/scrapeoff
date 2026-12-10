@@ -23,6 +23,20 @@ actor    = sum(accountedChargedEventCounts[e] * price[e])      PAY_PER_EVENT
 billed   = platform + actor
 ```
 
+## The `basis` label (changed in 2.0)
+
+In 0.1.x every Apify run was `billed`. Two cases were not what a buyer pays, and now have their own label:
+
+| `basis` | When | What `usd` is |
+|---|---|---|
+| `billed` | a buyer's run | the formula above: what the run cost the runner |
+| `owner_wholesale` | the owner runs their own pay-per-event actor (`chargedEventCounts` > 0, `accountedChargedEventCounts` all 0) | platform usage only. `buyer_estimate_usd` = the events times their prices, what a buyer would have paid on top |
+| `rental_plus_usage` | `FLAT_PRICE_PER_MONTH` actors | the usage of this run only; `monthly_rental_usd` = the rent, not included |
+
+All three count in `money.spent_usd` and are checked by `verify`. Only `billed` is shown on a badge.
+
+## Notes
+
 - Tiered event prices: the runner's tier is not in the run, so the FREE tier (highest) is used and noted.
 - The first figures are provisional: all runs are re-read once, at least 60 s after the last one finished
   (`first_read_usd` keeps the first figure).

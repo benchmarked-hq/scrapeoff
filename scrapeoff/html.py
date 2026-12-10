@@ -43,12 +43,51 @@ def usd(v) -> str:
     return fmt_usd(v) if _num(v) else "–"
 
 
-def input_value(rep: dict, index) -> str:
+def _resolve_inputs_view(rep: dict, names: list[str], cap: int, base_dir=None):
+    """Return an InputsView from rep._inputs_view or base_dir/inputs.jsonl.gz when per-input data is out-of-line."""
+    view = getattr(rep, "_inputs_view", None)
+    if view is not None:
+        return view
+    if base_dir is None:
+        return None
+    inp_meta = _d(rep.get("inputs"))
+    if isinstance(inp_meta.get("values"), list):
+        return None
+    inp_file = inp_meta.get("file")
+    if not isinstance(inp_file, str) or not inp_file:
+        return None
+    from pathlib import Path
+    from .report import read_inputs_for_views
+    base = Path(base_dir).resolve()
+    p = (base / inp_file).resolve()
+    if p.parent != base or not p.is_file():
+        return None
+    need: set[int] = set()
+    for n in names:
+        for x in _l(_d(_d(_d(rep.get("scrapers")).get(n)).get("fake_rows")).get("examples")):
+            if isinstance(x, dict) and isinstance(x.get("input_index"), int):
+                need.add(x["input_index"])
+    for r in _l(rep.get("runs")):
+        if isinstance(r, dict) and isinstance(r.get("input_index"), int):
+            need.add(r["input_index"])
+    try:
+        return read_inputs_for_views(p, names, cap=cap, need_indices=need)
+    except Exception:
+        return None
+
+
+def input_value(rep: dict, index, inputs_view=None) -> str:
     """The input text for an input index, or the index itself when unknown."""
-    vals = _l(_d(rep.get("inputs")).get("values"))
-    if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(vals):
-        v = vals[index]
-        return str(v.get("value")) if isinstance(v, dict) else str(v)
+    if isinstance(index, int) and not isinstance(index, bool):
+        view = inputs_view if inputs_view is not None else getattr(rep, "_inputs_view", None)
+        if view is not None:
+            got = view.get_value(index)
+            if got is not None:
+                return str(got)
+        vals = _l(_d(rep.get("inputs")).get("values"))
+        if 0 <= index < len(vals):
+            v = vals[index]
+            return str(v.get("value")) if isinstance(v, dict) else str(v)
     return f"#{index}" if index is not None else "–"
 
 
@@ -150,6 +189,24 @@ footer{margin-top:2.6rem}
 .id{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;font:.75rem/1.5 %(mono)s;color:var(--mu);margin:0}
 .id dd{margin:0}.id code{font-size:1em}
 .note{font-size:.78rem;color:var(--mu);margin:1rem 0 0}
+.evbox{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:1rem}
+.evbox input[type=radio]{position:absolute;opacity:0;pointer-events:none}
+.evtabs{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.8rem}
+.evtabs label{cursor:pointer;padding:.3rem .65rem;border-radius:8px;border:1px solid var(--rule);background:var(--hd);color:var(--fg);font:600 .8rem %(mono)s}
+#evf-all:checked ~ .evtabs label[for=evf-all],
+#evf-failed:checked ~ .evtabs label[for=evf-failed],
+#evf-fake:checked ~ .evtabs label[for=evf-fake],
+#evf-disagree:checked ~ .evtabs label[for=evf-disagree]{border-color:var(--acc);color:var(--acc)}
+#evf-failed:checked ~ .evlist .ev-item:not(.ev-failed),
+#evf-fake:checked ~ .evlist .ev-item:not(.ev-fake),
+#evf-disagree:checked ~ .evlist .ev-item:not(.ev-disagree){display:none}
+.ev-item{border-top:1px solid var(--rule);padding:.5rem 0;margin:0}
+.ev-item:first-child{border-top:0;padding-top:0}
+.ev-item summary{display:flex;flex-wrap:wrap;gap:.4rem;align-items:baseline;color:var(--fg);font-size:.84rem}
+.ev-body{margin:.5rem 0 0;padding:.6rem;background:var(--hd);border-radius:8px;font-size:.8rem}
+.ev-pre{margin:.4rem 0 0;padding:.5rem;background:var(--bg);border:1px solid var(--rule);border-radius:6px;font:.76rem/1.4 %(mono)s;white-space:pre-wrap;max-height:14rem;overflow:auto}
+.wd-del{background:var(--wb);color:var(--wf);text-decoration:line-through;padding:0 .15rem;border-radius:3px}
+.wd-ins{background:var(--card);color:var(--acc);text-decoration:underline;padding:0 .15rem;border-radius:3px;font-weight:600}
 """ % {"sans": SANS, "mono": MONO, "off": TILE_OFF_FG}
 
 
@@ -340,36 +397,45 @@ def _disagreement(rep: dict) -> str:
     return "\n".join(out)
 
 
-def _unresolved(rep: dict, names: list[str]) -> str:
+def _unresolved(rep: dict, names: list[str], inputs_view=None) -> str:
     out = ["<h2>Inputs not resolved</h2>"]
     any_ = False
     for n in names:
-        bad = [i for i in _l(_d(_d(rep.get("scrapers")).get(n)).get("inputs"))
-               if isinstance(i, dict) and i.get("state") != "resolved"]
-        if not bad:
+        raw_in = _d(_d(rep.get("scrapers")).get(n)).get("inputs")
+        if hasattr(raw_in, "unresolved_summary"):
+            bad_n, bad_top = raw_in.unresolved_summary(UNRESOLVED_CAP)
+        elif raw_in is not None:
+            bad = [i for i in _l(raw_in) if isinstance(i, dict) and i.get("state") != "resolved"]
+            bad_n, bad_top = len(bad), bad[:UNRESOLVED_CAP]
+        elif inputs_view is not None and n in inputs_view.unresolved:
+            bad_n, bad_top = inputs_view.unresolved[n]
+            bad_top = bad_top[:UNRESOLVED_CAP]
+        else:
+            bad_n, bad_top = 0, []
+        if not bad_n:
             continue
         any_ = True
         chips = []
-        for i in bad[:UNRESOLVED_CAP]:
+        for i in bad_top:
             errs = "; ".join(str(x) for x in _l(i.get("errors")))
-            chips.append(_chip(f"<b>{e(input_value(rep, i.get('index')))}</b>", f'<span class="bad">{e(i.get("state"))}</span>',
+            chips.append(_chip(f"<b>{e(input_value(rep, i.get('index'), inputs_view))}</b>", f'<span class="bad">{e(i.get("state"))}</span>',
                                f'<span class="v">{e(errs)}</span>' if errs else ""))
-        more = f'<p class="note">and {len(bad) - UNRESOLVED_CAP} more</p>' if len(bad) > UNRESOLVED_CAP else ""
-        out.append(f'<article class="card" style="margin-bottom:1rem"><h3>{e(n)} <span class="mu">· {len(bad)}</span></h3>'
+        more = f'<p class="note">and {bad_n - UNRESOLVED_CAP} more</p>' if bad_n > UNRESOLVED_CAP else ""
+        out.append(f'<article class="card" style="margin-bottom:1rem"><h3>{e(n)} <span class="mu">· {bad_n}</span></h3>'
                    + _chips_box(chips, 12, "inputs").replace('class="chips"', 'class="chips" style="margin-top:.2rem"') + more + "</article>")
     if not any_:
         out.append('<p class="mu">Every scraper resolved every input.</p>')
     return "\n".join(out)
 
 
-def _fakes(rep: dict, names: list[str]) -> str:
+def _fakes(rep: dict, names: list[str], inputs_view=None) -> str:
     out = []
     for n in names:
         ex = [x for x in _l(_d(_d(_d(rep.get("scrapers")).get(n)).get("fake_rows")).get("examples")) if isinstance(x, dict)]
         if not ex:
             continue
         rows = "".join(
-            f'<div class="fk"><div class="chips" style="margin:0">{_chip("<b>" + e(input_value(rep, x.get("input_index"))) + "</b>")}'
+            f'<div class="fk"><div class="chips" style="margin:0">{_chip("<b>" + e(input_value(rep, x.get("input_index"), inputs_view)) + "</b>")}'
             + "".join(_chip(f'<span class="bad">{e(r)}</span>') for r in _l(x.get("reasons"))) + "</div>"
             + (f'<p class="note">{"; ".join(f"{e(k)}: {e(v)}" for k, v in _d(x.get("values")).items())}</p>' if _d(x.get("values")) else "")
             + "</div>" for x in ex)
@@ -377,14 +443,14 @@ def _fakes(rep: dict, names: list[str]) -> str:
     return ('<h2>Fake row examples</h2><div class="dgrid">' + "\n".join(out) + "</div>") if out else ""
 
 
-def _runs(rep: dict) -> str:
+def _runs(rep: dict, inputs_view=None) -> str:
     rows = []
     for r in _l(rep.get("runs")):
         if not isinstance(r, dict):
             continue
         c = _d(r.get("cost"))
         rows.append([e(r.get("scraper")), e(r.get("repeat")),
-                     e(input_value(rep, r.get("input_index")) if r.get("input_index") is not None else "all"),
+                     e(input_value(rep, r.get("input_index"), inputs_view) if r.get("input_index") is not None else "all"),
                      e(r.get("status")) + (f"<br>{e(r.get('error'))}" if r.get("error") else ""),
                      e(r.get("row_count")), f"{e(c.get('usd'))} {e(c.get('basis') or '')}".strip(),
                      f"<code>{e(r.get('run_id'))}</code>", f"<code>{e(r.get('dataset_id'))}</code>",
@@ -413,13 +479,79 @@ def _footer(rep: dict, names: list[str]) -> str:
             + '<p class="note">Generated by scrapeoff from report.json; nothing here is not in report.json.</p></footer>')
 
 
-def render_html(rep: dict) -> str:
+def _inspector(rep: dict, names: list[str], inputs_view=None) -> str:
+    """Zero-JS pure-CSS evidence inspector (filter tabs, word diff, click-to-inspect details)."""
+    ev_doc = _d(rep.get("evidence"))
+    ev_items = [x for x in _l(ev_doc.get("items")) if isinstance(x, dict)]
+    if not ev_items:
+        return ""
+    from .evidence import word_diff_html
+    counts = {"all": len(ev_items), "failed": 0, "fake": 0, "disagree": 0}
+    rendered: list[str] = []
+    for item in ev_items:
+        cat = str(item.get("category") or "failed")
+        if cat not in ("failed", "fake", "disagree"):
+            cat = "failed"
+        counts[cat] += 1
+        sc = e(item.get("scraper"))
+        inp = e(item.get("input"))
+        rule = e(item.get("rule"))
+        st = item.get("status")
+        st_chip = _chip(f"<b>HTTP {e(st)}</b>") if st is not None else ""
+        cat_cls = "bad" if cat in ("failed", "fake") else ""
+        summary = (
+            f'<summary>{_chip(f"<span class=\"{cat_cls}\">{e(cat)}</span>")} '
+            f'{_chip(f"<b>{sc}</b>")} <code>{inp}</code> {st_chip} '
+            f'<span class="mu">{rule}</span></summary>'
+        )
+        detail_parts = [f"<div><b>Rule:</b> <code>{rule}</code></div>"]
+        if item.get("context"):
+            detail_parts.append(f"<div><b>Context:</b> {e(item.get('context'))}</div>")
+        hdrs = _d(item.get("headers"))
+        if hdrs:
+            htxt = "; ".join(f"{e(k)}: {e(v)}" for k, v in hdrs.items())
+            detail_parts.append(f"<div><b>Headers:</b> <code>{htxt}</code></div>")
+        if cat == "disagree" and ("left_value" in item or "right_value" in item):
+            lv = str(item.get("left_value") or "")
+            rv = str(item.get("right_value") or "")
+            ll = e(item.get("left_label") or "A")
+            rl = e(item.get("right_label") or "B")
+            detail_parts.append(f'<div><b>Word diff ({ll} &rarr; {rl}):</b> {word_diff_html(lv, rv)}</div>')
+        if item.get("body_sha256"):
+            detail_parts.append(f'<div><b>Body SHA-256:</b> <code>{e(item.get("body_sha256"))}</code></div>')
+        if item.get("body_preview"):
+            detail_parts.append(f'<pre class="ev-pre">{e(item.get("body_preview"))}</pre>')
+        rendered.append(f'<details class="ev-item ev-{cat}">{summary}<div class="ev-body">{"".join(detail_parts)}</div></details>')
+
+    total = ev_doc.get("count") or len(ev_items)
+    more = f'<p class="note">Showing {len(ev_items)} of {total} evidence item(s); full bodies (&le;64 KB) in {e(ev_doc.get("file") or "evidence.jsonl.gz")}.</p>' if total > len(ev_items) else ""
+    return (
+        '<h2>Inspector (failed, fake, disagreeing)</h2>'
+        '<div class="evbox">'
+        '<input type="radio" name="evf" id="evf-all" checked>'
+        '<input type="radio" name="evf" id="evf-failed">'
+        '<input type="radio" name="evf" id="evf-fake">'
+        '<input type="radio" name="evf" id="evf-disagree">'
+        '<div class="evtabs">'
+        f'<label for="evf-all">All ({counts["all"]})</label>'
+        f'<label for="evf-failed">Failed ({counts["failed"]})</label>'
+        f'<label for="evf-fake">Fake ({counts["fake"]})</label>'
+        f'<label for="evf-disagree">Disagree ({counts["disagree"]})</label>'
+        '</div>'
+        f'<div class="evlist">{"".join(rendered)}</div>'
+        f'{more}</div>'
+    )
+
+
+def render_html(rep: dict, *, base_dir=None, inputs_view=None) -> str:
     """The whole report page."""
     rep = _d(rep)
     names = [str(n) for n in _d(rep.get("scrapers"))]
+    view = inputs_view if inputs_view is not None else _resolve_inputs_view(rep, names, UNRESOLVED_CAP, base_dir)
     title = e(_d(rep.get("bench")).get("name") or "scrapeoff report")
     body = "\n".join(x for x in [_header(rep), _cards(rep, names), _fields(rep, names), _disagreement(rep),
-                                 _unresolved(rep, names), _fakes(rep, names), _runs(rep), _footer(rep, names)] if x)
+                                 _unresolved(rep, names, view), _fakes(rep, names, view), _inspector(rep, names, view),
+                                 _runs(rep, view), _footer(rep, names)] if x)
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{title} · scrapeoff</title><style>{_css()}</style></head>\n<body><div class="wrap">\n{body}\n</div></body></html>\n')

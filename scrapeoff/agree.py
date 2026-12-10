@@ -10,19 +10,27 @@ from datetime import timedelta
 from pathlib import Path
 
 from .config import Config, FieldSpec
-from .fields import currency_of, is_filler, parse_date, parse_number
+from .fields import currency_of, is_date_only_str, is_filler, parse_date, parse_number
 from .link import Linker, norm_url
 from .link import norm_text as key_norm
 
 NUM_TOLERANCE = 0.01
+DATE_TOLERANCE_S = 900       # 15 min: tolerates relative timestamps ("3 hours ago") across repeat delays
 EXAMPLES = 5
 
 EQUAL, DIFFER, NOT_COMPARABLE, ONE_MISSING, BOTH_MISSING = "equal", "differ", "not_comparable", "one_missing", "both_missing"
 
 
+_DATE_ONLY_RE = re.compile(r"\s*\d{4}-\d{2}-\d{2}\s*")
+_TIME_COLON_RE = re.compile(r"\d:\d")
+
+
 def norm_text(v) -> str:
-    s = unicodedata.normalize("NFKC", str(v)).casefold()
-    return re.sub(r"\s+", " ", s).strip()
+    s = v if type(v) is str else str(v)
+    if s.isascii():
+        return " ".join(s.lower().split())
+    s = unicodedata.normalize("NFKC", s).casefold()
+    return " ".join(s.split())
 
 
 def _decimals(x: float) -> int:
@@ -48,20 +56,21 @@ def _num_equal(a: float, b: float) -> bool:
 
 
 def _date_only(v) -> bool:
-    return isinstance(v, str) and re.fullmatch(r"\s*\d{4}-\d{2}-\d{2}\s*", v) is not None or (
-        isinstance(v, str) and parse_date(v) is not None and not re.search(r"\d:\d", v))
+    if type(v) is not str and not isinstance(v, str):
+        return False
+    return parse_date(v) is not None and is_date_only_str(v)
 
 
 def compare(a, b, spec: FieldSpec) -> str:
     """equal | differ | not_comparable | one_missing | both_missing."""
-    money = spec.type == "money"
+    t = spec.type
+    money = t == "money"
     ma, mb = is_filler(a, money), is_filler(b, money)
     if ma and mb:
         return BOTH_MISSING
     if ma or mb:
         return ONE_MISSING
-    t = spec.type
-    if t in ("number", "money"):
+    if t == "number" or money:
         na, nb = parse_number(a), parse_number(b)
         if na is None or nb is None:
             return NOT_COMPARABLE
@@ -78,18 +87,34 @@ def compare(a, b, spec: FieldSpec) -> str:
             return NOT_COMPARABLE
         return EQUAL if ua == ub else DIFFER
     if t == "date":
+        if type(a) is int and type(b) is int:
+            va = float(a) / 1000.0 if a > 100_000_000_000 else float(a)
+            vb = float(b) / 1000.0 if b > 100_000_000_000 else float(b)
+            if not (0 < va < 4.2e9 and 0 < vb < 4.2e9):
+                return NOT_COMPARABLE
+            return EQUAL if abs(va - vb) <= DATE_TOLERANCE_S else DIFFER
         da, db = parse_date(a), parse_date(b)
         if da is None or db is None:
             return NOT_COMPARABLE
         if _date_only(a) or _date_only(b):
             return EQUAL if da.date() == db.date() else DIFFER
-        return EQUAL if abs(da - db) < timedelta(seconds=1) else DIFFER
+        return EQUAL if abs(da - db) <= timedelta(seconds=DATE_TOLERANCE_S) else DIFFER
     if t == "bool":
         ba, bb = _bool(a), _bool(b)
         if ba is None or bb is None:
             return NOT_COMPARABLE
         return EQUAL if ba == bb else DIFFER
-    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+    if t == "document":
+        from .page import DOCUMENT_SIMILARITY, ngram_jaccard
+        sa = a if isinstance(a, str) else str(a)
+        sb = b if isinstance(b, str) else str(b)
+        if sa == sb:
+            return EQUAL
+        return EQUAL if ngram_jaccard(sa, sb) >= DOCUMENT_SIMILARITY else DIFFER
+    ta, tb = type(a), type(b)
+    if ta is str and tb is str and a == b:
+        return EQUAL
+    if ta is dict or ta is list or tb is dict or tb is list or isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
         return EQUAL if json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True) else DIFFER
     return EQUAL if norm_text(a) == norm_text(b) else DIFFER
 
@@ -107,10 +132,10 @@ def _short(v) -> str:
 
 
 def _match_id(cfg: Config, v) -> tuple | None:
-    """What makes two rows 'the same thing': the key when there is one, else the input (detail mode only)."""
+    """What makes two rows 'the same thing': the key when there is one, else the input (detail/page mode only)."""
     if cfg.bench.key:
         return (v.repeat, v.key) if v.key is not None else None
-    if cfg.bench.mode == "detail" and v.input_index is not None:
+    if cfg.bench.mode in ("detail", "page") and v.input_index is not None:
         return (v.repeat, "input", v.input_index)
     return None
 
@@ -168,25 +193,33 @@ def disagreement(cfg: Config, views_by_scraper: dict) -> dict:
             vals = {n: v for n, v in vals.items() if not is_filler(v, spec.type == "money")}
             if len(vals) < 3:
                 continue
-            clusters: list[list[str]] = []
-            for n, v in vals.items():
-                for cl in clusters:
-                    if compare(vals[cl[0]], v, spec) == EQUAL:
-                        cl.append(n)
-                        break
-                else:
-                    clusters.append([n])
-            clusters.sort(key=len, reverse=True)
-            if len(clusters[0]) * 2 <= len(vals):
+            # Order-invariant majority: symmetric compatibility neighborhoods around each value.
+            # Every scraper in a maximum-size neighborhood (> half) is in the majority; immune to scraper order
+            # even when number equality (1% tolerance / shorter decimals) is non-transitive.
+            items = list(vals.items())
+            nbrs = [
+                {n2 for n2, v2 in items if n2 == n1 or compare(v1, v2, spec) == EQUAL}
+                for n1, v1 in items
+            ]
+            max_sz = max(len(nb) for nb in nbrs)
+            if max_sz * 2 <= len(vals):
                 continue  # no majority: nobody deviates
+            maj_set: set[str] = set()
+            maj_centers: list[str] = []
+            for (n1, _), nb in zip(items, nbrs):
+                if len(nb) == max_sz:
+                    maj_set |= nb
+                    maj_centers.append(n1)
+            maj_centers.sort()
+            maj_rep = maj_centers[0]
             for n in vals:
                 d = dev[n][f]
                 d["compared"] += 1
-                if n not in clusters[0]:
+                if n not in maj_set:
                     d["deviates"] += 1
                     if len(d["examples"]) < EXAMPLES:
                         d["examples"].append({"match": _mid_label(cfg, mid), "value": _short(vals[n]),
-                                              "majority": _short(vals[clusters[0][0]])})
+                                              "majority": _short(vals[maj_rep])})
     for n in names:
         for f in fields:
             d = dev[n][f]
@@ -231,7 +264,9 @@ def stability(cfg: Config, scraper_name: str, runs: list[dict], views) -> dict:
         overlap = round(len(inter) / len(union), 6) if union else None
     runs_part = ok / len(mine) if mine else 0.0
     values_part = 1 - changed / compared if compared else None
-    score = runs_part * (values_part if values_part is not None else 1.0)
+    # Schema 2: stability measures value consistency across repeats without double-penalizing failed runs
+    # (coverage already multiplies quality and accounts for missed/failed runs symmetrically across {input} and {inputs:file}).
+    score = values_part if values_part is not None else 1.0
     return {"runs_ok": {"value": round(runs_part, 6), "numerator": ok, "denominator": len(mine), "n": len(mine)},
             "values_same": {"value": round(values_part, 6) if values_part is not None else None,
                             "numerator": compared - changed, "denominator": compared, "n": compared},
@@ -253,7 +288,13 @@ def read_truth(path: Path, cfg: Config) -> dict:
             if i is not None:
                 out[("input", i)] = obj
         if cfg.bench.key and obj.get(cfg.bench.key) is not None:
-            out[("key", key_norm(obj[cfg.bench.key]))] = obj
+            kv = obj[cfg.bench.key]
+            key_spec = cfg.fields.get(cfg.bench.key)
+            if key_spec and key_spec.type == "url":
+                kn = norm_url(kv) or key_norm(kv)
+            else:
+                kn = key_norm(kv)
+            out[("key", kn)] = obj
     return out
 
 

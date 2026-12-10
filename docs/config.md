@@ -2,6 +2,7 @@
 
 Every key is checked: an unknown key, a wrong type or a missing value stops the run before
 any scraper starts, with a message that names the key. Relative paths are relative to the config file.
+scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2.0 is optional.
 
 ## Top level
 
@@ -18,13 +19,29 @@ any scraper starts, with a message that names the key. Relative paths are relati
 |---|---|---|
 | `name` | required | shown on the report |
 | `inputs` | required | `inputs.txt` (one input per line) or `inputs.jsonl` (`{"input": "...", "key": "..."}` per line). Empty lines are skipped; a repeated input is an error. 20 or more for a grade |
-| `mode` | `detail` | `detail`: one row expected per input (product pages, app pages). `list`: many rows per input (searches, category pages) |
+| `mode` | `detail` | `detail`: one row expected per input (product pages, app pages). `list`: many rows per input (searches, category pages). `page`: one whole page per input (markdown, HTML or text), judged as a document, see [Page mode](#page-mode) |
 | `key` | none | a declared field that identifies a row; rows are matched across scrapers and repeats by it, and duplicates inside a run are counted |
 | `repeats` | `2` | 1 to 20; 2 or more for a grade |
 | `repeat_delay_s` | `600` | pause between repeats, 0 to 86400. 0 gives a warning: caches make stability and speed look better |
 | `timeout_s` | `900` | per run, 10 to 86400; a run over it is stopped and counted as `timeout` |
-| `parallel` | `1` | 1 to 32: how many command scrapers of one repeat run at the same time. Results and report are the same as one by one. Ignored (one by one) when the bench has any Apify scraper, so the money cap is shared run by run |
-| `truth` | none | optional `truth.jsonl` of known correct values, one object per line with `"input"` (or the bench key) and our field names: `{"input": "284815942", "title": "Google"}`. Adds the `correctness` measure (not part of the grade) |
+| `parallel` | `1` | 1 to 32: how many command scrapers of one repeat run at the same time. Results and report are the same as one by one. Apify runs still go one by one, so the money cap is shared run by run (in 0.1.x any Apify scraper switched `parallel` off for everyone) |
+| `truth` | none | optional `truth.jsonl` of known correct values, one object per line with `"input"` (or the bench key) and our field names: `{"input": "284815942", "title": "Google"}`. Adds the `correctness` measure (not part of the grade). In page mode it holds snippets instead, see [Page mode](#page-mode) |
+| `sla_s` | none | page mode: a latency limit in seconds (above 0, at most 86400). Adds `coverage_within_sla`: clean pages that arrived within the limit |
+| `shuffle` | `false` | `true`: scrapers that run once per input (`{input}`) get the inputs in a random order, a new order each repeat. Spreads slow or blocked stretches of the list over the run |
+| `seed` | `0` when unset | whole number; the same seed gives the same order, so a shuffled test can be repeated |
+| `breaker_window` | `50` | rate-limit breaker: how many of the latest inputs it looks at |
+| `breaker_min_pages` | `20` | it judges nothing before this many inputs |
+| `breaker_fail_rate` | `0.40` | it trips when more than this share of the window was 429, 503 or a block page |
+| `breaker_consecutive_429` | `10` | it also trips after this many 429 answers in a row |
+
+### The rate-limit breaker
+
+It watches each scraper on its own, input by input: scrapers that run once per input (`{input}`), `runner = "http"`
+and `protocol = "jsonl-stream"`. A scraper that runs once for all inputs is one answer, so there is nothing to watch.
+When it trips, that scraper stops; the others go on. Its current run ends and its later runs are not started (status
+`rate_limited`), the inputs it never tried count as missed, and the report says where and why under `scrapers.<name>.rate_limited`
+(`{at_input, after_s, sustained_rps, reason, message}`), e.g. "rate-limited at input 212 after 61.0 s, 3.48 req/s
+sustained". The test still gets a grade: being throttled is a measured result.
 
 ## `[fields]`
 
@@ -32,19 +49,19 @@ One line per field: `title = { type = "text", required = true }`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `type` | `text` | `text`, `number`, `money`, `url`, `date`, `bool`, `enum`, `regex` |
+| `type` | `text` | `text`, `document`, `number`, `money`, `url`, `date`, `bool`, `enum`, `regex`. `document` is a whole page (page mode): valid like `text`, and two documents are equal when their 5-word shingles overlap 85% or more |
 | `required` | `false` | a row is good only when every required field passes its type |
 | `volatile` | `false` | the value may change between repeats for real (prices, ratings); left out of value stability |
 | `min`, `max` | none | bounds for `number` and `money` |
 | `values` | none | the allowed values, for `enum` (required there) |
 | `pattern` | none | a regular expression, for `regex` (required there) |
 
-What counts as missing, filler or a type failure: [measures.md](measures.md). For `money`, 0 counts as filler; use
-`number` for a price that can really be 0.
+What counts as missing, filler or a type failure: [measures.md](measures.md). For `money`, 0 is a real price (free
+apps, free shipping); in 0.1.x it counted as filler. To refuse 0, set `min = 0.01`.
 
 ## `[[scraper]]`
 
-Exactly one of `apify` or `command`.
+Exactly one of `apify`, `command` or `runner = "http"`.
 
 | Key | For | Meaning |
 |---|---|---|
@@ -57,7 +74,42 @@ Exactly one of `apify` or `command`.
 | `input_field` | both | the field in each row that says which input it answers (an id, a URL, a search term). Not needed when the scraper runs once per input |
 | `map` | both | our field name = the scraper's path, with dots for nested values: `{ title = "software.name" }`. A field not in `map` is read under its own name |
 | `rows` | both | path to the rows when they sit deeper in the output, e.g. `data.items` |
-| `cost` | command | `{ declared_per_1k = 0.20 }`: your own price per 1,000 resolved inputs. Shown in the report as `declared`, never on the badge. Not allowed on Apify scrapers: their cost is read from billing |
+| `cost` | command, http | `{ declared_per_1k = 0.20 }`: your own price per 1,000 inputs tried. Shown in the report as `declared`, never on the badge. Not allowed on Apify scrapers: their cost is read from billing. HTTP scrapers can meter it instead (below) |
+| `protocol` | command | `"jsonl-stream"`: the command is started once per repeat and answers the inputs one line at a time, see below. No placeholder needed; `input_field` is |
+| `format` | command, http | page mode: `"markdown"`, `"html"` or `"text"`, how to read the page before judging it. A row can also say it in its own `format` field |
+| `runner` | http | `"http"`: scrapeoff calls the API itself, no script needed. Its keys (`url`, `method`, `headers`, `json_body`, `body`, `extract_path`, `content_field`, `concurrency`, `rate_limit_rps`, `cost`) are below |
+
+### `runner = "http"`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | the URL, with `{input}` or `{input:url}` (the input URL-encoded) |
+| `method` | `GET` | any HTTP method |
+| `headers` | none | a table; `${NAME}` in a value is read from the environment when the request is sent, so keys never sit in the config or the report |
+| `json_body` | none | a JSON body, with `{input}` / `{input:url}` anywhere inside |
+| `body` | none | a plain text body, same placeholders |
+| `extract_path` | none | dotted path to the content or the row inside the JSON answer, e.g. `data.markdown` |
+| `content_field` | `content` | the field name the text goes under when the answer (or `extract_path`) is text |
+| `input_field` | `url` | the field of the row that holds the input |
+| `concurrency` | `4` | requests at the same time, 1 to 64 |
+| `rate_limit_rps` | none | at most this many requests per second (above 0) |
+| `cost` | none | one of `per_request` (every request sent, blocked or not), `per_200` (every 2xx answer, fake ones included), `per_credit` + `cost_header` (credits read from a response header, `x-credits-used` if no header is named), or `declared_per_1k`. Metered cost is written as `basis = "http_meter"` and divided by the inputs that got a good row |
+
+At least one of `url`, `json_body` or `body` must hold `{input}` or `{input:url}`. Every row gets `status`,
+`final_url`, `seconds` and `latency_ms`, and `error` when the request failed. `--max-cost` holds for HTTP scrapers too: a
+request is sent only if its metered cost still fits, across all repeats and scrapers. Two worked examples:
+[docs/http-runner.md](http-runner.md) and the configs in
+[examples/presets](https://github.com/benchmarked-hq/scrapeoff/tree/main/examples/presets) (`post-json-api.toml`,
+`get-url-api.toml`).
+
+### `protocol = "jsonl-stream"`
+
+A warm worker: the command starts once per repeat (a browser or a connection pool stays open) and scrapeoff writes one
+line per input to its standard input, `{"input": "...", "index": 0}`. The worker answers one line per input on its
+standard output: a row (`{"url": "...", "title": "..."}`) or an envelope (`{"row": {...}, "status": 200,
+"latency_ms": 12.4, "cost_usd": 0.001}`). Each input gets its own latency (measured by scrapeoff when the worker
+gives none); `cost_usd` values are summed as metered cost (`http_meter`); the rate-limit breaker can stop the worker
+early.
 
 ### Placeholders
 
@@ -70,9 +122,94 @@ Exactly one of `apify` or `command`.
 | `{inputs:file}` | the path of a temp file with the inputs, one per line (command only; removed after the run) | one run for all inputs |
 
 `{inputs:list}`, `{inputs:count}` and `{inputs:file}` must be a whole value, not part of a text. `{input}` cannot be mixed with the
-`{inputs:...}` ones, and every scraper needs at least one placeholder.
+`{inputs:...}` ones, and every scraper needs at least one placeholder (except `protocol = "jsonl-stream"`).
+`runner = "http"` has its own two: `{input}` and `{input:url}`.
 
-`{inputs:lines}` is one argument, and Linux caps one argument at 128 KB (about 15,000 ids): for more inputs use `{inputs:file}`.
+`{inputs:lines}` in a command is capped at 64 KB (65,536 bytes, about 7,000 ids): a bigger list stops the run before
+any scraper starts, with a message that says to use `{inputs:file}`. In 0.1.x the only limit was the system's (128 KB
+per argument on Linux).
+
+## Page mode
+
+`mode = "page"` is for scrapers that return a whole page per input (markdown, HTML or text), such as a reader API or a
+headless browser. Each input is a URL and gets one row, as in `detail` mode, and the grade is computed the same way.
+Next to it, each page is judged as a document:
+
+```toml
+[bench]
+name = "Article pages"
+inputs = "urls.txt"
+mode = "page"
+key = "url"
+truth = "truth.csv"      # optional: snippets each page must contain
+sla_s = 10               # optional: a page later than this does not count in coverage_within_sla
+
+[fields]
+url = { type = "url", required = true }
+content = { type = "document", required = true }
+```
+
+- The page text is the first field of type `document` (else a field named `content`, `markdown`, `text`, `body` or
+  `html`). `format` on the scraper (or on the row) says how to read it.
+- Rows may carry `status` (or `status_code`), `headers`, `final_url`, `error` and a latency (`seconds`, `latency_s`
+  or `latency_ms`). The HTTP runner fills all of them.
+- `truth` in page mode is a CSV with the columns `url,truth_text,lie_text` (the scrape-evals format, read as is;
+  `input`, `must_include`, `must_exclude` also work), or a JSONL with one object per page:
+  `{"input": "https://...", "must_include": "text that must be on the page", "must_exclude": "text that must not"}`
+  (`url`, `truth_text`, `lie_text` also work; a list of strings is joined). Rows for URLs that are not in the inputs
+  are skipped.
+
+What each page measure means: [measures.md, "Page mode"](measures.md#page-mode).
+
+## Commands
+
+| Command | What |
+|---|---|
+| `scrapeoff run CONFIG [--out DIR] [--max-cost USD] [--resume]` | run the test. `--out` defaults to `scrapeoff-report`, `--max-cost` to 5 (0 to 1000, enforced on Apify runs) |
+| `scrapeoff report CONFIG DIR` | rebuild the report from the saved rows, with today's rules and this config |
+| `scrapeoff check REPORT [options]` | the CI gate, below |
+| `scrapeoff diff REPORT_A REPORT_B [--json]` | what changed between two reports, per scraper: grade, score, coverage, p95 latency, and a paired test that says whether the coverage change is more than noise |
+| `scrapeoff verify REPORT [--rows FILE] [--offline]` | recompute everything from the rows and check the fingerprints |
+| `scrapeoff optimize REPORT [--out FILE] [--cost NAME=USD] [--rows FILE] [--json]` | simulate fallback chains, below |
+| `scrapeoff badge REPORT [--endpoint] [--out DIR] [--scraper NAME]` | write the badges again |
+| `scrapeoff init --from SAMPLE [--out FILE] [--force]` | a starting config from one scraper's output |
+
+### `run --resume`
+
+While it runs, `run` writes every finished run to `journal.jsonl` in the output folder. If the machine stops or the
+process is killed, run the same command again with `--resume`: finished runs are read back from the journal and only
+the rest is scraped. The journal is refused when the config or the inputs changed since (their fingerprints are in
+it). Without `--resume` an old journal is deleted; after a finished test it is removed (after Ctrl-C it is kept). A
+test killed after 9 seconds and resumed gave the same grades, coverage, fields and stability as one that ran straight
+through.
+
+### `check`
+
+| Option | Default | Fails when |
+|---|---|---|
+| `--min-grade A..F` | none | a grade is below it (an ungraded scraper fails too, unless `--allow-ungraded`) |
+| `--baseline FILE` | none | a grade fell since that report, a graded scraper became ungraded, a scraper of the baseline is missing, or the score or the coverage fell more than `--max-drop` points. A missing file passes with a note (the first run). A 0.1.x report works as a baseline |
+| `--max-drop N` | `5` | see `--baseline` |
+| `--significant` | off | with `--baseline`: a drop fails only when it is more than noise (paired McNemar test on the per-input results, p < 0.05; a test on the two coverage counts when the per-input file is missing) |
+| `--max-p95-s N` | none | a scraper's p95 latency is above N seconds |
+| `--max-cost-per-1k N` | none | the cost per 1,000 resolved inputs (list mode: per 1,000 good rows) is above N USD |
+| `--scraper NAME` | all | only these scrapers (repeatable) |
+| `--allow-ungraded` | off | see `--min-grade` |
+
+The whole test not finishing (money cap, Ctrl-C) always fails.
+
+### `optimize`
+
+`scrapeoff optimize scrapeoff-report --out cascade_policy.json` takes a finished test and asks: if the scrapers were
+chained, cheapest first, and the next one were called only when the previous one failed, what would it cost and cover?
+It decides each step only from what a real chain would see at run time (falseok's verdict and action for the page, the
+HTTP status, a missing required field), never from the truth file, so a live chain following the policy could make
+the same choices. Checked so far: the simulator against a replay of the same rows (identical coverage, cost and F1),
+not against a live chain. It prints the chains that are not beaten on both cost and quality (cost per 1,000 inputs, coverage,
+F1 when there is page truth, p95 latency) and writes the best one, with a starting tier per domain when that helps,
+to `cascade_policy.json`. `--cost NAME=USD` sets a scraper's price per 1,000 requests when the report has none (a
+free script and a paid API would otherwise both look free). It reads `rows.jsonl.gz` next to the report; in page mode
+keep the truth file next to `report.json` too, where `optimize` looks for it (without it there is no F1).
 
 ## Starting a config
 

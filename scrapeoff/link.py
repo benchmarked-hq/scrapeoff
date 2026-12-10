@@ -13,26 +13,36 @@ MIN_CONTAIN = 4   # a containment link needs at least this many characters on th
 
 
 def norm_text(v) -> str:
-    return re.sub(r"\s+", " ", str(v)).strip().casefold()
+    s = v if type(v) is str else str(v)
+    if s.isascii():
+        return " ".join(s.lower().split())
+    return " ".join(s.casefold().split())
+
+
+_URL_START_RE = re.compile(r"^(?:https?:)?//|^www\.", re.I)
+_TOKEN_RE = re.compile(r"\d+|[^\W\d_]+")
 
 
 def norm_url(v) -> str | None:
-    s = str(v).strip()
-    if not re.match(r"^(https?:)?//|^www\.", s, re.I):
+    s = (v if type(v) is str else str(v)).strip()
+    if not _URL_START_RE.match(s):
         return None
-    if s.lower().startswith("www."):
+    if s[:4].lower() == "www.":
         s = "//" + s
     p = urlsplit(s)
     host = (p.hostname or "").lower()
     if host.startswith("www."):
         host = host[4:]
-    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not TRACKING.match(k)]
+    q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not TRACKING.match(k)] if p.query else []
     path = p.path.rstrip("/")
-    return host + path + ("?" + urlencode(sorted(q)) if q else "")
+    frag = ("#" + p.fragment.rstrip("/")) if p.fragment.startswith(("/", "!/")) else ""
+    return host + path + ("?" + urlencode(sorted(q)) if q else "") + frag
 
 
 def _contains(long_: str, short: str) -> bool:
     """`short` inside `long_` as a whole token: digits may touch letters ("id284882215"), not other digits."""
+    if short not in long_:
+        return False
     left = r"(?<!\d)" if short[0].isdigit() else r"(?<![^\W_])"
     right = r"(?!\d)" if short[-1].isdigit() else r"(?![^\W_])"
     return re.search(left + re.escape(short) + right, long_) is not None
@@ -58,13 +68,64 @@ class Linker:
         self.exact: dict[str, int] = {}
         self.normal: dict[str, int] = {}
         self.urls: dict[str, int] = {}
+        same_as_exact = True
+        exact = self.exact
+        normal = self.normal
+        urls = self.urls
         for i, inp in enumerate(inputs):
-            for val in filter(None, (inp.value, inp.key)):
-                self.exact.setdefault(val, i)
-                self.normal.setdefault(norm_text(val), i)
-                u = norm_url(val)
-                if u:
-                    self.urls.setdefault(u, i)
+            for val in (inp.value, inp.key):
+                if not val:
+                    continue
+                if val not in exact:
+                    exact[val] = i
+                if val.isascii() and " " not in val and "\t" not in val and "\n" not in val and "\r" not in val:
+                    n = val.lower()
+                    if n != val:
+                        same_as_exact = False
+                else:
+                    n = norm_text(val)
+                    if n != val:
+                        same_as_exact = False
+                if n not in normal:
+                    normal[n] = i
+                if val[0] in "hHwW/" and ("://" in val or val[:2] == "//" or val[:4].lower() == "www."):
+                    u = norm_url(val)
+                    if u and u not in urls:
+                        urls[u] = i
+        if same_as_exact:
+            # All inputs are already normalized: share one dict to halve Linker memory on 100k inputs
+            self.normal = self.exact
+        self._idx_built = False
+        self._by_anchor: dict[str, list[tuple[str, int]]] = {}
+        self._by_token: dict[str, list[tuple[str, int]]] = {}
+        self._no_token_cands: list[tuple[str, int]] = []
+
+    def _build_token_index(self) -> None:
+        """Build inverted token index lazily on first containment lookup (zero cost when exact/url matches)."""
+        by_anchor: dict[str, list[tuple[str, int]]] = {}
+        by_token: dict[str, list[tuple[str, int]]] = {}
+        no_tok: list[tuple[str, int]] = []
+        findall = _TOKEN_RE.findall
+        for cand, i in self.normal.items():
+            lc = len(cand)
+            if lc < MIN_CONTAIN:
+                continue
+            toks = findall(cand)
+            if not toks:
+                no_tok.append((cand, i))
+                continue
+            if len(toks) == 1 and toks[0] == cand:
+                # Single-token candidate equal to itself: already in self.normal (checked via t in self.normal),
+                # and has no strictly shorter token so no shorter n can match inside it.
+                continue
+            anchor = max(toks, key=len)
+            by_anchor.setdefault(anchor, []).append((cand, i))
+            for t in set(toks):
+                by_token.setdefault(t, []).append((cand, i))
+        self._by_anchor = by_anchor
+        self._by_token = by_token
+        self._no_token_cands = no_tok
+        self._idx_built = True
 
     def for_run(self, row: dict, input_field: str | None, run_input: int) -> tuple[int | None, str]:
         """A run made for one input: its rows answer that input, unless the row itself names another one.
@@ -79,17 +140,29 @@ class Linker:
         return None, "other_input"
 
     def find(self, value) -> tuple[int | None, str]:
-        if value is None or value == "" or isinstance(value, (dict, list)):
+        if value is None or value == "":
             return None, "no_value"
-        s = str(value).strip()
-        if s in self.exact:
-            return self.exact[s], "exact"
+        tv = type(value)
+        if tv is str:
+            s = value.strip()
+        elif tv is int or tv is float:
+            s = str(value)
+        elif isinstance(value, (dict, list)):
+            return None, "no_value"
+        else:
+            s = str(value).strip()
+        hit = self.exact.get(s)
+        if hit is not None:
+            return hit, "exact"
         n = norm_text(s)
-        if n in self.normal:
-            return self.normal[n], "normalized"
+        hit = self.normal.get(n)
+        if hit is not None:
+            return hit, "normalized"
         u = norm_url(s)
-        if u and u in self.urls:
-            return self.urls[u], "url"
+        if u:
+            hit = self.urls.get(u)
+            if hit is not None:
+                return hit, "url"
         # A whole URL piece equal to an input: ".../quote/SPY/" answers "SPY" (too short for containment).
         if u:
             hits = {self.normal[part] for part in _url_parts(s) if part in self.normal}
@@ -98,33 +171,81 @@ class Linker:
             if len(hits) > 1:
                 return None, "ambiguous"
         # Unique containment: "284882215" inside ".../id284882215", or "AAPL" inside "AAPL - Apple Inc."
-        hits = set()
-        for cand, i in self.normal.items():
-            short, long_ = (n, cand) if len(n) <= len(cand) else (cand, n)
-            if len(short) >= MIN_CONTAIN and _contains(long_, short):
-                hits.add(i)
-                if len(hits) > 1:
-                    return None, "ambiguous"
+        if not self._idx_built:
+            self._build_token_index()
+        hits: set[int] = set()
+        n_toks = _TOKEN_RE.findall(n)
+        if not n_toks:
+            # Rare punctuation-only value: fall back to direct scan
+            for cand, i in self.normal.items():
+                short, long_ = (n, cand) if len(n) <= len(cand) else (cand, n)
+                if len(short) >= MIN_CONTAIN and _contains(long_, short):
+                    hits.add(i)
+                    if len(hits) > 1:
+                        return None, "ambiguous"
+        else:
+            ln = len(n)
+            uniq_toks = set(n_toks)
+            normal = self.normal
+            by_anchor = self._by_anchor
+            # 1) Candidate input is shorter than or equal to n: every token of cand is in uniq_toks
+            for t in uniq_toks:
+                if len(t) >= MIN_CONTAIN:
+                    ci = normal.get(t)
+                    if ci is not None and ci not in hits and len(t) <= ln and _contains(n, t):
+                        hits.add(ci)
+                        if len(hits) > 1:
+                            return None, "ambiguous"
+                cands = by_anchor.get(t)
+                if cands:
+                    for cand, ci in cands:
+                        if ci not in hits and len(cand) <= ln and _contains(n, cand):
+                            hits.add(ci)
+                            if len(hits) > 1:
+                                return None, "ambiguous"
+            for cand, ci in self._no_token_cands:
+                if ci not in hits and len(cand) <= ln and _contains(n, cand):
+                    hits.add(ci)
+                    if len(hits) > 1:
+                        return None, "ambiguous"
+            # 2) n is strictly shorter than candidate input: every token of n is in T(cand)
+            if ln >= MIN_CONTAIN and self._by_token:
+                by_token = self._by_token
+                best_list = None
+                for t in uniq_toks:
+                    lst = by_token.get(t)
+                    if not lst:
+                        best_list = None
+                        break
+                    if best_list is None or len(lst) < len(best_list):
+                        best_list = lst
+                if best_list:
+                    for cand, ci in best_list:
+                        if ci not in hits and ln < len(cand) and _contains(cand, n):
+                            hits.add(ci)
+                            if len(hits) > 1:
+                                return None, "ambiguous"
         if hits:
             return hits.pop(), "contains"
         return None, "none"
 
-    def link(self, rows: list, input_field: str | None, run_input: int | None = None) -> list[Linked]:
-        out = []
+    def iter_link(self, rows: list, input_field: str | None, run_input: int | None = None):
         for row in rows:
             if not isinstance(row, dict):
-                out.append(Linked({"_value": row}, run_input, "run" if run_input is not None else "not_object"))
+                yield Linked({"_value": row}, run_input, "run" if run_input is not None else "not_object")
                 continue
             if run_input is not None:
                 idx, how = self.for_run(row, input_field, run_input)
-                out.append(Linked(row, idx, how))
+                yield Linked(row, idx, how)
                 continue
             if not input_field:
-                out.append(Linked(row, None, "no_input_field"))
+                yield Linked(row, None, "no_input_field")
                 continue
             idx, how = self.find(get_path(row, input_field))
-            out.append(Linked(row, idx, how))
-        return out
+            yield Linked(row, idx, how)
+
+    def link(self, rows: list, input_field: str | None, run_input: int | None = None) -> list[Linked]:
+        return list(self.iter_link(rows, input_field, run_input))
 
 
 def flatten_items(items: list, rows_path: str | None) -> list:

@@ -9,27 +9,27 @@
 <text x="256" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#15181C" text-anchor="start">18 min</text>
 <text x="256" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">run time, pause not counted</text>
 <rect x="444" y="104" width="192" height="74" rx="10" fill="#FFFFFF" stroke="#E3E1D9"/>
-<text x="460" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#15181C" text-anchor="start">1.2 GB</text>
-<text x="460" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">peak memory</text>
+<text x="460" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#15181C" text-anchor="start">7 s</text>
+<text x="460" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">to grade them (2.0)</text>
 <rect x="648" y="104" width="192" height="74" rx="10" fill="#FFFFFF" stroke="#E3E1D9"/>
 <text x="664" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#15181C" text-anchor="start">$0</text>
 <text x="664" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">spent</text>
 <rect x="36" y="206" width="46" height="46" rx="7" fill="#0B0D10"/><rect x="36" y="228.5" width="46" height="1" fill="#15181C"/>
-<text x="59" y="238" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#9CC46A" text-anchor="middle">B</text>
+<text x="59" y="238" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#5FB36B" text-anchor="middle">A</text>
 <text x="96" y="226" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#15181C" text-anchor="start">official</text>
-<text x="96" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">score 89.41</text>
+<text x="96" y="246" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">score 95.39</text>
 <text x="250" y="222" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">coverage</text>
-<rect x="250" y="230" width="420" height="10" rx="5" fill="#E7E5DE"/><rect x="250" y="230" width="406.0" height="10" rx="5" fill="#C2410C"/>
-<text x="686" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" fill="#15181C" text-anchor="start">96.7%</text>
-<text x="686" y="258" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">3,328 missed</text>
+<rect x="250" y="230" width="420" height="10" rx="5" fill="#E7E5DE"/><rect x="250" y="230" width="406.5" height="10" rx="5" fill="#C2410C"/>
+<text x="686" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" fill="#15181C" text-anchor="start">96.8%</text>
+<text x="686" y="258" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">3,210 missed</text>
 <rect x="36" y="268" width="46" height="46" rx="7" fill="#0B0D10"/><rect x="36" y="290.5" width="46" height="1" fill="#15181C"/>
 <text x="59" y="300" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="26" font-weight="700" fill="#9CC46A" text-anchor="middle">B</text>
 <text x="96" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#15181C" text-anchor="start">algolia</text>
-<text x="96" y="308" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">score 83.54</text>
+<text x="96" y="308" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" font-weight="400" fill="#4A4F57" text-anchor="start">score 88.89</text>
 <text x="250" y="284" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">coverage</text>
-<rect x="250" y="292" width="420" height="10" rx="5" fill="#E7E5DE"/><rect x="250" y="292" width="372.9" height="10" rx="5" fill="#C2410C"/>
-<text x="686" y="302" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" fill="#15181C" text-anchor="start">88.8%</text>
-<text x="686" y="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">11,225 missed</text>
+<rect x="250" y="292" width="420" height="10" rx="5" fill="#E7E5DE"/><rect x="250" y="292" width="373.4" height="10" rx="5" fill="#C2410C"/>
+<text x="686" y="302" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="700" fill="#15181C" text-anchor="start">88.9%</text>
+<text x="686" y="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4A4F57" text-anchor="start">11,106 missed</text>
 <rect x="36" y="342" width="808" height="1" fill="#E3E1D9"/>
-<text x="36" y="372" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#15181C" text-anchor="start">177,548 posts found by both. Values that differ: author 64, time 0, type 0, title 2, parent 0.</text>
+<text x="36" y="372" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#15181C" text-anchor="start">177,786 posts found by both. Values that differ: author 64, time 0, type 0, title 2, parent 0.</text>
 </svg>

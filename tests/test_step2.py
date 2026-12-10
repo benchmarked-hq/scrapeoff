@@ -26,9 +26,10 @@ class FieldTests(unittest.TestCase):
     def test_filler_and_types(self):
         for v in [None, "", " N/A ", "-", "null", "Unknown", [], {}]:
             self.assertTrue(is_filler(v), v)
-        self.assertTrue(is_filler(0, money=True))
+        # Schema 2 (docs/v2-schema2.md #8): money 0 is valid (free items/apps), not filler
+        self.assertFalse(is_filler(0, money=True))
         self.assertFalse(is_filler(0))
-        self.assertEqual(check("0", FieldSpec("p", "money")), (False, "filler"))
+        self.assertEqual(check("0", FieldSpec("p", "money")), (True, "ok"))
         self.assertEqual(check("4.6", FieldSpec("r", "number", min=0, max=5)), (True, "ok"))
         self.assertEqual(check(7, FieldSpec("r", "number", min=0, max=5)), (False, "type"))
         self.assertEqual(check("ftp://x.com", FieldSpec("u", "url"))[0], False)
@@ -162,10 +163,11 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(m["fake_rows"]["by_reason"].get("block_text"), 1)
         self.assertEqual(m["fake_rows"]["by_reason"].get("repeated_title"), 3)
         self.assertEqual(m["fields"]["title"]["failures"].get("filler"), 1)
-        self.assertEqual(m["fields"]["price"]["numerator"], 5)  # id6 has money "0"
+        # Schema 2 (docs/v2-schema2.md #8, #3): money "0" is valid (6/6) and declared cost counts attempted inputs (12)
+        self.assertEqual(m["fields"]["price"]["numerator"], 6)
         self.assertEqual(m["fields"]["price"]["denominator"], 6)   # resolved inputs only (coverage punishes the rest)
         self.assertEqual(m["cost"]["basis"], "declared")
-        self.assertEqual(m["cost"]["usd"], round(2.0 * 6 / 1000, 6))
+        self.assertEqual(m["cost"]["usd"], round(2.0 * 12 / 1000, 6))
         self.assertFalse(m["verifiable"])
 
     def test_list_mode_titles_may_repeat(self):

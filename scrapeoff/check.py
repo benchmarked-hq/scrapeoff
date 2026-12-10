@@ -1,7 +1,10 @@
 """scrapeoff check: exit 0 when the report is good enough, 1 when not (for CI)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from .grade import ORDER
+from .stats import load_per_input_ok, paired_ab_test, two_proportion_pvalue
 
 DEFAULT_MAX_DROP = 5.0
 
@@ -10,9 +13,33 @@ def _letter_rank(letter) -> int:
     return ORDER.index(letter) if letter in ORDER else len(ORDER)
 
 
+def _baseline_drop_is_significant(rep: dict, baseline: dict, scraper_name: str, alpha: float,
+                                  report_dir: Path | None, baseline_dir: Path | None) -> tuple[bool, float | None]:
+    """Return (is_statistically_significant_drop, p_value). Uses paired McNemar when per-input states exist."""
+    now_ok = load_per_input_ok(rep, scraper_name, report_dir)
+    base_ok = load_per_input_ok(baseline, scraper_name, baseline_dir)
+    if now_ok is not None and base_ok is not None and len(now_ok) == len(base_ok) and len(now_ok) > 0:
+        res = paired_ab_test(base_ok, now_ok, alpha=alpha, name_a="baseline", name_b="current")
+        # Only a significant regression (baseline > current) fails CI
+        is_drop = res["diff"] > 0 and res["p_value"] < alpha
+        return is_drop, res["p_value"]
+    # Fallback to two-proportion z-test on coverage counts
+    b_cov = ((baseline.get("scrapers") or {}).get(scraper_name) or {}).get("coverage") or {}
+    s_cov = ((rep.get("scrapers") or {}).get(scraper_name) or {}).get("coverage") or {}
+    bn, bd = b_cov.get("numerator"), b_cov.get("denominator")
+    sn, sd = s_cov.get("numerator"), s_cov.get("denominator")
+    if all(isinstance(x, (int, float)) for x in (bn, bd, sn, sd)) and bd > 0 and sd > 0:
+        p_val = two_proportion_pvalue(int(bn), int(bd), int(sn), int(sd))
+        is_drop = (bn / bd) > (sn / sd) and p_val < alpha
+        return is_drop, p_val
+    return True, None
+
+
 def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None, scrapers: list[str] | None = None,
-          max_drop: float = DEFAULT_MAX_DROP, allow_ungraded: bool = False) -> list[str]:
-    """Returns the problems (empty = pass). Reads only keys schema 1 defines; unknown keys are ignored."""
+          max_drop: float = DEFAULT_MAX_DROP, allow_ungraded: bool = False, *,
+          significant: bool = False, max_p95_s: float | None = None, max_cost_per_1k: float | None = None,
+          alpha: float = 0.05, report_dir: Path | None = None, baseline_dir: Path | None = None) -> list[str]:
+    """Returns the problems (empty = pass). Reads only keys schema 1/2 define; unknown keys are ignored."""
     problems = []
     all_s = rep.get("scrapers") or {}
     names = scrapers or list(all_s)
@@ -22,6 +49,10 @@ def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None,
     if rep.get("complete") is False:
         problems.append("the test did not finish (money cap, Ctrl-C or runs that never started)")
     base_s = (baseline or {}).get("scrapers") or {}
+    if baseline is not None and scrapers is None:
+        for bn in base_s:
+            if bn not in all_s:
+                problems.append(f"{bn}: present in baseline, missing from the report")
     for n in names:
         s = all_s.get(n)
         if not isinstance(s, dict):
@@ -34,15 +65,42 @@ def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None,
                     problems.append(f"{n}: ungraded ({g.get('reason') or 'no reason given'})")
             elif _letter_rank(letter) > _letter_rank(min_grade):
                 problems.append(f"{n}: grade {letter}, needs {min_grade} or better (score {score})")
+        if max_p95_s is not None:
+            p95 = ((s.get("speed") or {}).get("latency_s") or {}).get("p95")
+            if isinstance(p95, (int, float)) and p95 > max_p95_s:
+                problems.append(f"{n}: p95 latency {p95:.2f}s exceeds max {max_p95_s:.2f}s")
+        if max_cost_per_1k is not None:
+            cost = s.get("cost") or {}
+            mode = (rep.get("bench") or {}).get("mode")
+            ckey = "per_1k_good_rows_usd" if mode == "list" else "per_1k_inputs_usd"
+            cval = cost.get(ckey)
+            if cval is None:
+                cval = cost.get("per_1k_inputs_usd")
+            if isinstance(cval, (int, float)) and cval > max_cost_per_1k:
+                problems.append(f"{n}: cost ${cval:.4f}/1k exceeds max ${max_cost_per_1k:.4f}/1k")
         b = base_s.get(n)
         if baseline is not None and isinstance(b, dict):
             bg = b.get("grade") or {}
-            if bg.get("letter") and letter and _letter_rank(letter) > _letter_rank(bg["letter"]):
-                problems.append(f"{n}: grade fell from {bg['letter']} to {letter}")
+            sig_drop = True
+            p_val: float | None = None
+            if significant:
+                sig_drop, p_val = _baseline_drop_is_significant(rep, baseline, n, alpha, report_dir, baseline_dir)
+            if bg.get("letter"):
+                if letter is None:
+                    if not allow_ungraded:
+                        problems.append(f"{n}: grade fell from {bg['letter']} to ungraded ({g.get('reason') or 'no reason given'})")
+                elif _letter_rank(letter) > _letter_rank(bg["letter"]):
+                    if not significant or sig_drop:
+                        p_txt = f" (p={p_val:.4f})" if p_val is not None else ""
+                        problems.append(f"{n}: grade fell from {bg['letter']} to {letter}{p_txt}")
             if isinstance(bg.get("score"), (int, float)) and isinstance(score, (int, float)) and bg["score"] - score > max_drop:
-                problems.append(f"{n}: score fell {bg['score'] - score:.1f} points ({bg['score']} -> {score}; allowed {max_drop})")
+                if not significant or sig_drop:
+                    p_txt = f", p={p_val:.4f}" if p_val is not None else ""
+                    problems.append(f"{n}: score fell {bg['score'] - score:.1f} points ({bg['score']} -> {score}; allowed {max_drop}{p_txt})")
             bc = (b.get("coverage") or {}).get("value")
             sc = (s.get("coverage") or {}).get("value")
             if isinstance(bc, (int, float)) and isinstance(sc, (int, float)) and (bc - sc) * 100 > max_drop:
-                problems.append(f"{n}: coverage fell from {bc:.1%} to {sc:.1%}")
+                if not significant or sig_drop:
+                    p_txt = f" (p={p_val:.4f})" if p_val is not None else ""
+                    problems.append(f"{n}: coverage fell from {bc:.1%} to {sc:.1%}{p_txt}")
     return problems

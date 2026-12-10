@@ -11,16 +11,18 @@ from typing import Any
 from .util import sha256_of
 
 CONFIG_VERSION = 1
-FIELD_TYPES = {"text", "number", "money", "url", "date", "bool", "enum", "regex"}
-MODES = {"detail", "list"}
+FIELD_TYPES = {"text", "document", "number", "money", "url", "date", "bool", "enum", "regex"}
+MODES = {"detail", "list", "page"}
 MIN_GRADED_INPUTS = 20
 MIN_GRADED_REPEATS = 2
+LINES_MAX_BYTES = 65_536
 
 # Placeholders allowed in a scraper's input template / command.
 FILE_PLACEHOLDER = "{inputs:file}"   # command scrapers only: path of a temp file with the inputs, one per line
 BATCH_PLACEHOLDERS = {"{inputs:list}", "{inputs:count}", "{inputs:lines}", FILE_PLACEHOLDER}
 ONE_PLACEHOLDER = "{input}"
-_PLACEHOLDER_RE = re.compile(r"\{(input|inputs:[a-z]+)\}")
+HTTP_PLACEHOLDERS = {"{input}", "{input:url}"}
+_PLACEHOLDER_RE = re.compile(r"\{(input(?::url)?|inputs:[a-z]+)\}")
 
 
 class ConfigError(ValueError):
@@ -48,7 +50,7 @@ class Input:
 @dataclass
 class ScraperSpec:
     name: str
-    kind: str                      # "apify" | "command"
+    kind: str                      # "apify" | "command" | "http"
     actor: str | None = None
     command: list[str] | None = None
     input: Any = None              # template; placeholders substituted per run
@@ -60,6 +62,18 @@ class ScraperSpec:
     build: str | None = None
     output_file: str | None = None  # command: read rows from this file (relative to the config) instead of stdout
     per_input: bool = False        # True: one run per input ({input}); False: one run for all inputs
+    format: str | None = None      # page mode: "markdown" | "html" | "text"
+    protocol: str | None = None    # command: "jsonl-stream"
+    url: str | None = None         # runner = "http"
+    method: str = "GET"
+    headers: dict[str, str] = field(default_factory=dict)
+    json_body: Any = None
+    body: str | None = None
+    extract_path: str | None = None
+    content_field: str | None = None
+    concurrency: int = 4
+    rate_limit_rps: float | None = None
+    http_cost: dict[str, Any] = field(default_factory=dict)
 
     def field_path(self, our_name: str) -> str:
         return self.map.get(our_name, our_name)
@@ -76,6 +90,13 @@ class BenchSpec:
     timeout_s: float = 900
     truth: str | None = None
     parallel: int = 1
+    sla_s: float | None = None
+    shuffle: bool = False
+    seed: int | None = None
+    breaker_window: int = 50
+    breaker_min_pages: int = 20
+    breaker_fail_rate: float = 0.40
+    breaker_consecutive_429: int = 10
 
 
 @dataclass
@@ -222,29 +243,69 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
     where = f"[[scraper]] #{i + 1}"
     if not isinstance(s, dict):
         raise ConfigError(f"{where}: must be a table")
-    _no_unknown(s, {"name", "apify", "command", "input", "input_field", "map", "rows", "cost", "memory_mb", "build", "output_file"}, where)
+    _no_unknown(
+        s,
+        {"name", "runner", "apify", "command", "input", "input_field", "map", "rows", "cost", "memory_mb", "build",
+         "output_file", "format", "protocol", "url", "method", "headers", "json_body", "body", "extract_path",
+         "content_field", "concurrency", "rate_limit_rps"},
+        where,
+    )
     name = _need(s, "name", where, str).strip()
     if not name:
         raise ConfigError(f"{where}: empty name")
     where = f"scraper \"{name}\""
-    has_apify, has_cmd = "apify" in s, "command" in s
-    if has_apify == has_cmd:
-        raise ConfigError(f"{where}: give exactly one of `apify = \"user/actor\"` or `command = [...]`")
+    runner = _opt(s, "runner", where, str)
+    if runner is not None and runner not in ("apify", "command", "http"):
+        raise ConfigError(f"{where}: runner must be `apify`, `command`, or `http`, not `{runner}`")
+    has_apify, has_cmd, has_http = "apify" in s, "command" in s, (runner == "http" or "url" in s)
+    if runner == "http":
+        kind = "http"
+        if has_apify or has_cmd:
+            raise ConfigError(f"{where}: runner = \"http\" cannot be combined with `apify` or `command`")
+    elif has_apify and not has_cmd and not has_http:
+        kind = "apify"
+    elif has_cmd and not has_apify and not has_http:
+        kind = "command"
+    else:
+        raise ConfigError(f"{where}: give exactly one of `apify = \"user/actor\"`, `command = [...]`, or `runner = \"http\"`")
     m = _opt(s, "map", where, dict, {})
     for k, v in m.items():
         if not isinstance(v, str) or not v:
             raise ConfigError(f"{where}: map.{k} must be a path like \"offer.price\"")
     cost = _opt(s, "cost", where, dict, {})
-    _no_unknown(cost, {"declared_per_1k"}, f"{where} cost")
+    if kind == "http":
+        _no_unknown(cost, {"declared_per_1k", "per_request", "per_200", "per_credit", "cost_header"}, f"{where} cost")
+    else:
+        _no_unknown(cost, {"declared_per_1k"}, f"{where} cost")
     declared = _opt(cost, "declared_per_1k", where, float)
     if declared is not None and declared < 0:
         raise ConfigError(f"{where}: declared cost cannot be negative")
+    http_cost: dict[str, Any] = {}
+    if kind == "http":
+        for ck in ("per_request", "per_200", "per_credit"):
+            cv = _opt(cost, ck, f"{where} cost", float)
+            if cv is not None:
+                if cv < 0:
+                    raise ConfigError(f"{where}: cost.{ck} cannot be negative")
+                http_cost[ck] = cv
+        ch = _opt(cost, "cost_header", f"{where} cost", str)
+        if ch is not None:
+            http_cost["cost_header"] = ch
+    fmt = _opt(s, "format", where, str)
+    if fmt is not None and fmt.lower() not in ("markdown", "html", "text"):
+        raise ConfigError(f"{where}: format must be `markdown`, `html`, or `text`, not `{fmt}`")
+    protocol = _opt(s, "protocol", where, str)
+    if protocol is not None and protocol != "jsonl-stream":
+        raise ConfigError(f"{where}: protocol must be `jsonl-stream`, not `{protocol}`")
     spec = ScraperSpec(
-        name=name, kind="apify" if has_apify else "command",
+        name=name, kind=kind,
         input_field=_opt(s, "input_field", where, str), map=dict(m), rows=_opt(s, "rows", where, str),
         declared_per_1k=declared, memory_mb=_opt(s, "memory_mb", where, int), build=_opt(s, "build", where, str),
+        format=fmt.lower() if fmt is not None else None,
+        protocol=protocol,
+        http_cost=http_cost,
     )
-    if has_apify:
+    if kind == "apify":
         spec.actor = _need(s, "apify", where, str).strip()
         if not spec.actor:
             raise ConfigError(f"{where}: empty actor name")
@@ -256,6 +317,29 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
         if FILE_PLACEHOLDER in _placeholders(spec.input):
             raise ConfigError(f"{where}: {FILE_PLACEHOLDER} is for command scrapers; Apify takes {{inputs:list}}")
         spec.per_input = _check_placeholders(spec.input, where)
+    elif kind == "http":
+        spec.url = _need(s, "url", where, str).strip()
+        if not spec.url:
+            raise ConfigError(f"{where}: empty url")
+        spec.method = _opt(s, "method", where, str, "GET").upper()
+        hdrs = _opt(s, "headers", where, dict, {})
+        spec.headers = {str(k): str(v) for k, v in hdrs.items()}
+        spec.json_body = s.get("json_body")
+        spec.body = _opt(s, "body", where, str)
+        spec.extract_path = _opt(s, "extract_path", where, str)
+        spec.content_field = _opt(s, "content_field", where, str)
+        spec.concurrency = _opt(s, "concurrency", where, int, 4)
+        if not 1 <= spec.concurrency <= 64:
+            raise ConfigError(f"{where}: concurrency must be 1..64")
+        spec.rate_limit_rps = _opt(s, "rate_limit_rps", where, float)
+        if spec.rate_limit_rps is not None and spec.rate_limit_rps <= 0:
+            raise ConfigError(f"{where}: rate_limit_rps must be > 0")
+        used = _placeholders([spec.url, spec.json_body, spec.body])
+        if not (used & HTTP_PLACEHOLDERS):
+            raise ConfigError(f"{where}: runner = \"http\" needs {{input}} or {{input:url}} in url, json_body, or body")
+        if not spec.input_field:
+            spec.input_field = "url"
+        spec.per_input = False
     else:
         cmd = _need(s, "command", where, list)
         if not cmd or not all(isinstance(c, str) for c in cmd):
@@ -266,7 +350,10 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
         spec.output_file = _opt(s, "output_file", where, str)
         if spec.output_file is not None and "\0" in spec.output_file:
             raise ConfigError(f"{where}: output_file contains a NUL character")
-        spec.per_input = _check_placeholders(cmd, where)
+        if spec.protocol == "jsonl-stream":
+            spec.per_input = False
+        else:
+            spec.per_input = _check_placeholders(cmd, where)
     return spec
 
 
@@ -336,7 +423,12 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
     if ver != CONFIG_VERSION:
         raise ConfigError(f"config_version {ver} is not supported by this scrapeoff (it reads {CONFIG_VERSION})")
     b = _need(raw, "bench", path.name, dict)
-    _no_unknown(b, {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel"}, "[bench]")
+    _no_unknown(
+        b,
+        {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel",
+         "sla_s", "shuffle", "seed", "breaker_window", "breaker_min_pages", "breaker_fail_rate", "breaker_consecutive_429"},
+        "[bench]",
+    )
     bench = BenchSpec(
         name=_need(b, "name", "[bench]", str),
         inputs=_need(b, "inputs", "[bench]", str),
@@ -347,9 +439,18 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         timeout_s=_opt(b, "timeout_s", "[bench]", float, 900.0),
         truth=_opt(b, "truth", "[bench]", str),
         parallel=_opt(b, "parallel", "[bench]", int, 1),
+        sla_s=_opt(b, "sla_s", "[bench]", float),
+        shuffle=_opt(b, "shuffle", "[bench]", bool, False),
+        seed=_opt(b, "seed", "[bench]", int),
+        breaker_window=_opt(b, "breaker_window", "[bench]", int, 50),
+        breaker_min_pages=_opt(b, "breaker_min_pages", "[bench]", int, 20),
+        breaker_fail_rate=_opt(b, "breaker_fail_rate", "[bench]", float, 0.40),
+        breaker_consecutive_429=_opt(b, "breaker_consecutive_429", "[bench]", int, 10),
     )
     if bench.mode not in MODES:
-        raise ConfigError(f"[bench] mode must be `detail` or `list`, not `{bench.mode}`")
+        raise ConfigError(f"[bench] mode must be `detail`, `list`, or `page`, not `{bench.mode}`")
+    if bench.sla_s is not None and not (0 < bench.sla_s <= 86400):
+        raise ConfigError("[bench] sla_s must be > 0 and <= 86400")
     if not 1 <= bench.parallel <= 32:
         raise ConfigError("[bench] parallel must be 1..32")
     if not 1 <= bench.repeats <= 20:
@@ -388,4 +489,11 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
             raise ConfigError(f"scraper \"{s.name}\": runs once for all inputs, so set input_field = \"<the field of a row "
                               f"that names its input>\" (e.g. the id or URL you passed in); without it no row can be "
                               f"linked to an input")
+        if s.kind == "command" and s.command and "{inputs:lines}" in _placeholders(s.command):
+            lines_bytes = len("\n".join(i.value for i in inputs).encode("utf-8"))
+            if lines_bytes > LINES_MAX_BYTES:
+                raise ConfigError(
+                    f"scraper \"{s.name}\": {{inputs:lines}} expands to {lines_bytes} bytes "
+                    f"(limit {LINES_MAX_BYTES} bytes / 64 KB); switch to {{inputs:file}} instead"
+                )
     return cfg

@@ -38,7 +38,7 @@ class CompareRules(unittest.TestCase):
         self.assertEqual(compare("12.99", "1299", m), DIFFER)          # decimal point moved (x100)
         self.assertEqual(compare("$12.99", "€12.99", m), DIFFER)       # currency changed
         self.assertEqual(compare("$12.99", "12.99", m), NOT_COMPARABLE)  # currency missing on one side
-        self.assertEqual(compare("0", "12", m), ONE_MISSING)          # 0 is filler for money
+        self.assertEqual(compare("0", "12", m), DIFFER)               # Schema 2 (docs/v2-schema2.md #8): 0 is valid money
         self.assertEqual(compare(None, "N/A", m), BOTH_MISSING)
 
     def test_text_url_date(self):
@@ -121,7 +121,7 @@ class Stability(unittest.TestCase):
         self.assertEqual(s["runs_ok"]["value"], 0.5)
         self.assertEqual(s["values_same"]["denominator"], 2)    # price is volatile: only title compared
         self.assertEqual(s["values_same"]["numerator"], 1)
-        self.assertEqual(s["value"], 0.25)
+        self.assertEqual(s["value"], 0.5)   # Schema 2 (docs/v2-schema2.md #10): stability = values_same (no runs_ok double-penalty)
         self.assertEqual(s["same_rows_between_repeats"], 1.0)
 
 

@@ -100,8 +100,9 @@ class RunResult:
     cost: dict = field(default_factory=dict)
 
     def to_json(self, with_rows: bool = False) -> dict:
-        d = {k: v for k, v in self.__dict__.items() if k != "rows"}
-        d["row_count"] = len(self.rows)
+        d = {k: v for k, v in self.__dict__.items() if k != "rows" and not k.startswith("_")}
+        rc = getattr(self, "_row_count", None)
+        d["row_count"] = rc if rc is not None else len(self.rows)
         if with_rows:
             d["rows"] = self.rows
         return d
@@ -118,6 +119,9 @@ def _event_price(ev: dict) -> tuple[float | None, str]:
         if isinstance(p, (int, float)):
             return float(p), "tiered:FREE"
     return None, "unknown"
+
+
+APIFY_COST_BASES = frozenset(("billed", "owner_wholesale", "rental_plus_usage"))
 
 
 def compute_cost(run: dict, item_count: int | None) -> dict:
@@ -152,6 +156,21 @@ def compute_cost(run: dict, item_count: int | None) -> dict:
             actor += price * float(n or 0)
         sources.append(("accountedChargedEventCounts" if isinstance(accounted, dict) else "chargedEventCounts")
                        + "*pricingPerEvent")
+        # Owner-run PPE actor: chargedEventCounts > 0 while accountedChargedEventCounts == 0.
+        # Label distinctly as owner_wholesale (not plain buyer "billed") and record buyer estimate.
+        if (
+            isinstance(accounted, dict)
+            and sum(float(v or 0) for v in charged.values()) > 0
+            and sum(float(v or 0) for v in accounted.values()) == 0
+        ):
+            buyer_actor = 0.0
+            for name, n in charged.items():
+                price, _ = _event_price(events.get(name, {}))
+                if price is not None:
+                    buyer_actor += price * float(n or 0)
+            out["basis"] = "owner_wholesale"
+            out["buyer_estimate_usd"] = round(buyer_actor, 6)
+            out["notes"].append("owner run (accountedChargedEventCounts=0): wholesale usage only, not buyer price")
     elif model == "PRICE_PER_DATASET_ITEM":
         unit = pricing.get("pricePerUnitUsd")
         if isinstance(unit, (int, float)) and item_count is not None:
@@ -160,7 +179,13 @@ def compute_cost(run: dict, item_count: int | None) -> dict:
         else:
             out["notes"].append("price per item or item count unknown")
     elif model == "FLAT_PRICE_PER_MONTH":
-        out["notes"].append("monthly rental not included: only usage of this run")
+        out["basis"] = "rental_plus_usage"
+        rental = pricing.get("pricePerUnitUsd")
+        if isinstance(rental, (int, float)):
+            out["monthly_rental_usd"] = round(float(rental), 2)
+            out["notes"].append(f"monthly rental (${float(rental):.2f}/mo) not included: only usage of this run")
+        else:
+            out["notes"].append("monthly rental not included: only usage of this run")
     out["platform_usd"] = round(platform, 6)
     out["actor_usd"] = round(actor, 6)
     out["usd"] = round(platform + actor, 6)
@@ -294,7 +319,8 @@ class ApifyRunner:
                 r.cost.setdefault("notes", []).append(f"cost re-read failed: {e}")
                 continue
             first, stopped = r.cost.get("usd"), r.cost.get("aborted_for_budget", False)
-            r.cost = compute_cost(run, len(r.rows) if not r.rows_truncated else None)
+            item_count = getattr(r, "_raw_item_count", len(r.rows))
+            r.cost = compute_cost(run, item_count if not r.rows_truncated else None)
             r.cost["provisional"] = False
             r.cost["first_read_usd"] = first
             r.cost["aborted_for_budget"] = stopped

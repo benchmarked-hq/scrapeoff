@@ -9,6 +9,29 @@ A scraper is any program that prints JSON, or an actor on Apify.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.svg" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
 
+## What's new in 2.0
+
+- **Faster and smaller.** On 100,000 Hacker News posts (377,788 rows): `scrapeoff report` 54.8 s -> 6.9 s, peak memory
+  1.33 GB -> 0.14 GB; `verify --offline` 54.4 s -> 8.3 s; `report.json` 23.6 MB -> 25 KB (the per-input data moved to
+  `inputs.jsonl.gz`).
+- **25 bugs fixed, each with a test.** Real rows are no longer called fake (posts that share a title, a real title such
+  as "Are You a Human?"), optional fields no longer cap a perfect source at B, a price of 0 is a price, "1.299 €" is 1299.
+  Grades can move: [what changed and why](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md#what-changed-in-20).
+- **Page mode** for scrapers that return whole pages: snippet recall and F1 against a truth file, a site that changed
+  told apart from a scraper that missed, and 429 throttling kept apart from the quality of what was delivered.
+- **`runner = "http"`**: test any HTTP API straight from the config, keys from the environment, cost counted per
+  input that got a good row, not per "200 OK".
+- **Honest statistics**: 95% intervals, p50/p95/p99 latency, a paired test that says whether a gap is more than
+  noise, `check --significant` and `scrapeoff diff`.
+- **Long runs**: a rate-limit breaker per scraper, `run --resume` after a crash, and `scrapeoff optimize` to find the
+  cheapest fallback chain.
+- **Evidence**: for every failed, fake or disagreeing input, the rule that fired and the start of the page, with
+  filters in `report.html`.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/v1v2-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/v1v2-light.svg" alt="scrapeoff 2.0 vs 0.1.1 on the same 100,000 Hacker News posts: report 7.9x faster, 9.5x less memory, report.json 975x smaller"></picture>
+
+Coming from 0.1.x: [Upgrading](https://github.com/benchmarked-hq/scrapeoff/blob/main/README.md#upgrading-from-01x). All changes: [CHANGELOG.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/CHANGELOG.md).
+
 ## Install
 
 ```bash
@@ -48,12 +71,17 @@ starting `scrapeoff.toml` with the fields, their types and a key. Add your input
 
 ## At scale
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared in 18 minutes of run time with 1.2 GB of memory; official API B 89.41, 96.7% covered; Algolia B 83.54, 88.8% covered"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared; official API A 95.39, 96.8% covered; Algolia B 88.89, 88.9% covered; 0 fake rows each"></picture>
 
 A real run on 9 Dec 2026: the official Hacker News API against the Algolia search API, the same 100,000 post ids,
-twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other; new in 0.1.1,
+twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other;
 `parallel = 2` in `[bench]` starts them at the same time.
-The search API missed 11,225 posts; of the 177,548 posts both returned, 64 have a different author and 2 a different title.
+
+With the 2.0 rules: official API **A 95.39** (96.8% covered), Algolia **B 88.89** (88.9% covered), 0 fake rows each.
+0.1.1 flagged 236 and 238 real posts as fake (different posts with the same title, and a real story called "Are You a
+Human?") and gave B 89.41 and B 83.54. The search API missed 11,106 posts in both repeats; of the 177,786 rows both
+returned for the same post and repeat, 64 have a different author and 2 a different title. Rebuilding this report
+(`scrapeoff report`) takes 6.9 s with 0.14 GB of memory, against 54.8 s and 1.33 GB in 0.1.1.
 
 ## The config file
 
@@ -63,7 +91,7 @@ config_version = 1
 [bench]
 name = "App Store app details"
 inputs = "apps.txt"        # one input per line (or inputs.jsonl); 20 or more for a grade
-mode = "detail"            # detail: one row per input; list: many rows per input (searches)
+mode = "detail"            # detail: one row per input; list: many rows per input (searches); page: whole pages
 key = "app_id"             # matches rows across scrapers and repeats
 repeats = 2                # 2 or more for a grade
 repeat_delay_s = 600       # pause between repeats; 0 warns (caches flatter the numbers)
@@ -74,7 +102,7 @@ timeout_s = 900            # per run
 app_id = { type = "text", required = true }
 title  = { type = "text", required = true }
 rating = { type = "number", min = 0, max = 5, volatile = true }
-# types: text, number, money, url, date, bool, enum (values = [...]), regex (pattern = "...")
+# types: text, document, number, money, url, date, bool, enum (values = [...]), regex (pattern = "...")
 
 [[scraper]]
 name = "lookup-api"
@@ -93,12 +121,12 @@ map = { app_id = "appId", title = "title", rating = "rating.value" }
 
 | Section | Keys |
 |---|---|
-| `[bench]` | `name`, `inputs`, `mode`, `key`, `repeats`, `repeat_delay_s`, `timeout_s`, `truth` |
+| `[bench]` | `name`, `inputs`, `mode`, `key`, `repeats`, `repeat_delay_s`, `timeout_s`, `truth`, `parallel`; new in 2.0: `sla_s`, `shuffle`, `seed`, `breaker_window`, `breaker_min_pages`, `breaker_fail_rate`, `breaker_consecutive_429` |
 | `[fields]` | per field: `type`, `required`, `volatile`, `min`, `max`, `values`, `pattern` |
-| `[[scraper]]` | `name`, then `command` (+ `output_file`) or `apify` (+ `input`, `memory_mb`, `build`); `input_field`, `map`, `rows`, `cost` |
+| `[[scraper]]` | `name`, then `command` (+ `output_file`, `protocol`) or `apify` (+ `input`, `memory_mb`, `build`) or `runner = "http"` (+ `url`, `method`, `headers`, `json_body`, `body`, `extract_path`, `content_field`, `concurrency`, `rate_limit_rps`); `input_field`, `map`, `rows`, `cost`, `format` |
 
 Placeholders: `{input}` (one run per input), `{inputs:list}` (a real list in an Apify input), `{inputs:count}`,
-`{inputs:lines}` (one argument, the inputs joined by newlines), `{inputs:file}` (path of a temp file, one input per line, for command scrapers with thousands of inputs): the last four mean one run for all inputs, which then
+`{inputs:lines}` (one argument, the inputs joined by newlines, at most 64 KB), `{inputs:file}` (path of a temp file, one input per line, for command scrapers with thousands of inputs): the last four mean one run for all inputs, which then
 needs `input_field`. A field you leave out of `map` is read under its own name. A wrong key, type or placeholder stops the run before any scraper starts. Every key, its default and its
 limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md).
 
@@ -112,11 +140,19 @@ The whole folder:
 
 | File | What |
 |---|---|
-| `report.json` | everything, schema 1: versions, the config (secret-looking values redacted), inputs, every run, every measure with its numerator and denominator, the grade with its reason, disagreements with examples. Keys are only ever added, never renamed: [docs/report-schema.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/report-schema.md) |
-| `report.html` | one page, nothing loaded from outside, with differing values side by side |
+| `report.json` | the summary, schema 2: versions, the config (secret-looking values redacted), every run, every measure with its numerator, denominator and 95% interval, the grade with its reason, disagreements with examples, paired tests. Keys are only ever added, never renamed (2.0 moved two keys out, once): [docs/report-schema.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/report-schema.md) |
+| `inputs.jsonl.gz` | one line per input: its value and, per scraper, resolved / partial / missed. Its sha256 is in `report.json`; keep it next to it |
+| `evidence.jsonl.gz` | for each failed, fake or disagreeing input (at most 200): the rule that fired and the start of the body |
+| `report.html` | one page, nothing loaded from outside and no JavaScript, with differing values side by side and an inspector that filters failed, fake and disagreeing inputs |
 | `report.md` | the summary table and the inputs that failed, for a README or a CI job summary |
 | `badge-<scraper>.svg`, `badge-<scraper>.json` | the badge as an image and as a shields.io endpoint |
 | `rows.jsonl.gz` | every row every scraper returned, linked to its input; its sha256 is in `report.json` |
+
+The inspector, here on a small demo (a cheap HTTP scraper against a browser scraper): two "Just a moment..." pages
+that came back as 200 OK, one product it never returned, and a price read as $21.90 instead of $219.00, each with the
+rule that fired and the start of the body.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/inspector-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/inspector-light.png" width="720" alt="The report inspector: tabs for all, failed, fake and disagreeing inputs; a block page caught as fake with its evidence, and a price disagreement $219.00 vs $21.90 shown as a word diff"></picture>
 
 `scrapeoff report scrapeoff.toml scrapeoff-report` rebuilds the report from the saved rows (for example after fixing a
 `map`) without scraping again.
@@ -136,17 +172,24 @@ A from 90, B from 80, C from 70, D from 60, else F. Coverage under 50% caps the 
 a required field under 50%, is F. No grade at all (with the reason written down) under 20 inputs, under 2 repeats, or
 when the test did not finish.
 
+In list mode the coverage is multiplied by the **yield**: good rows against the best scraper's on the same queries,
+so a search that stops after one row no longer beats one that returns 50.
+
 - **Coverage**: the share of inputs that got at least one good row, over all repeats. A failed run counts as zero.
 - **Good row**: linked to its input, has the key, every required field passes its type, not fake, not a duplicate.
-- **Fields filled**: per field, the share of resolved inputs whose row has a real value of the right type.
-  "N/A", "null", "Loading...", `{{title}}` and a price of 0 are filler, not values.
-- **Fake rows**: block pages, captchas, login walls and "not found" text in any field (20 languages), whole JSON or
-  HTML pasted into a text field, rows that lost most of their usual fields, the same title for different inputs.
-- **Stability**: runs that finished, times the share of values that stayed the same between repeats (fields marked
-  `volatile` are left out).
+- **Fields filled**: per field, the share of resolved inputs whose row has a real value of the right type. An optional
+  field counts only where some scraper found a value: a comment has no title, and that is not a miss.
+  "N/A", "null", "Loading..." and `{{title}}` are filler, not values; a price of 0 is a price.
+- **Fake rows**: block pages, captchas, login walls and "not found" text in any field (20 languages), an HTML page or
+  an error JSON pasted into a text field, rows that lost most of their usual fields, the same block template answering
+  different inputs.
+- **Stability**: the share of values that stayed the same between repeats (fields marked `volatile` are left out;
+  times within 15 minutes count as the same).
 - **Disagreement**: with two scrapers, how often they differ per field; with three or more, who leaves the majority.
   Not part of the grade: a majority is not the truth.
-- **Speed**: total run time and inputs resolved per minute. **Cost**: per 1,000 resolved inputs.
+- **Speed**: total run time, inputs resolved per minute, latency p50/p90/p95/p99. **Cost**: per 1,000 resolved inputs.
+- **Statistics**: coverage and good rows carry a 95% interval, and every pair of scrapers gets a paired test on the
+  same inputs: "official leads by 6.3 pp (p=0.0000, significant at n=2000)" or "this gap is noise".
 
 Fake rows, caught as they stream past (224 of 225 on a set built after the rules were frozen, 1 false alarm in 4,145 real rows):
 
@@ -181,7 +224,18 @@ scrapeoff check scrapeoff-report/report.json --min-grade B --baseline last/repor
 Exit 0 passes, 1 fails. It fails when a grade is below `--min-grade`, when a grade fell since the baseline report,
 when the score or the coverage fell more than `--max-drop` points (default 5), or when the test did not finish. A
 missing baseline file passes with a note (the first run). `--scraper NAME` checks one scraper; `--allow-ungraded` lets
-an ungraded scraper pass `--min-grade`.
+an ungraded scraper pass `--min-grade` (and a baseline grade that became ungraded).
+
+New in 2.0:
+
+- `--significant`: a drop against the baseline fails only when it is more than noise (paired test on the same inputs,
+  p < 0.05). With 25 inputs, a scraper that lost 2 inputs by bad luck no longer breaks the build.
+- `--max-p95-s 10`: fails when a scraper's p95 latency is over 10 seconds.
+- `--max-cost-per-1k 2`: fails when it costs more than 2 USD per 1,000 resolved inputs (list mode: per 1,000 good rows).
+- A graded scraper that became ungraded, or a scraper of the baseline missing from the report, now fails too.
+
+`scrapeoff diff old/report.json new/report.json` prints, per scraper, the grade, score, coverage and p95 changes and
+whether the coverage change is more than noise.
 
 On GitHub, the [scrapeoff action](https://github.com/benchmarked-hq/scrapeoff-action) does the run, the check against the last good report, the job
 summary, the report artifact and the badge commit on a schedule.
@@ -193,7 +247,8 @@ scrapeoff verify scrapeoff-report/report.json
 ```
 
 Recomputes every measure, the grade and the disagreement from the embedded config and the rows, and checks the rows
-file against its fingerprint. For Apify runs it also downloads each dataset again by its id and compares the rows, and
+file and `inputs.jsonl.gz` against their fingerprints (the per-input states are recomputed too, so editing them is
+caught). For Apify runs it also downloads each dataset again by its id and compares the rows, and
 reads each run's cost again (that needs the run owner's `APIFY_TOKEN`; without it the cost is "unchecked", not failed).
 `--offline` skips Apify. Command scrapers are marked `self-reported`: their rows cannot be fetched again by anyone
 else, so only the arithmetic can be verified.
@@ -211,9 +266,76 @@ scrapeoff run scrapeoff.toml --max-cost 1
 - The cost is what Apify billed for the run (`basis: billed`), read again at least 60 seconds after the last run ended,
   because the first figures are provisional. Every raw figure is kept, so the sum can be redone:
   [docs/cost.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/cost.md).
-- When you run your own actor, Apify bills you platform usage, not the event prices a buyer would pay. Compare your
-  actor's price with others' by running theirs.
+- When you run your own actor, Apify bills you platform usage, not the event prices a buyer would pay. Since 2.0 such
+  runs are labelled `owner_wholesale` (with a `buyer_estimate_usd` next to them), and monthly-rental actors
+  `rental_plus_usage`; neither goes on a badge. Compare your actor's price with others' by running theirs.
 - Ctrl-C stops the running Apify run and writes a partial report with no grade.
+
+## Page mode
+
+For scrapers that return a whole page per URL (markdown, HTML or text): reader APIs, headless browsers, plain GET.
+
+```toml
+[bench]
+mode = "page"
+truth = "truth.csv"     # url,truth_text,lie_text: a snippet each page must hold, and one it must not
+sla_s = 10              # optional latency limit
+
+[fields]
+url     = { type = "url", required = true }
+content = { type = "document", required = true }
+```
+
+Next to the usual grade, each scraper gets snippet recall, precision and F1 (the scorer of scrape-evals (MIT),
+rewritten to run in linear time and checked page by page against the original), how many pages falseok judged clean,
+blocked or empty, the words per page, and:
+
+- **target drifted vs scraper miss**: when no scraper finds the truth snippet but two or more return the same clean
+  page, the site changed, and the page is set apart instead of blamed on the scrapers;
+- **delivery**: pages lost to 429 or a used-up quota are counted apart from the quality of the pages that arrived
+  (on 150 pages, one API delivered 113 and was throttled on 37);
+- **coverage within the SLA**: clean pages that came back within `sla_s` seconds.
+
+Details: [docs/config.md, "Page mode"](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md#page-mode),
+[docs/measures.md, "Page mode"](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md#page-mode).
+
+## HTTP APIs without a script
+
+```toml
+[[scraper]]
+name = "markdown-api"
+runner = "http"
+url = "https://api.example.com/v1/scrape"
+method = "POST"
+headers = { Authorization = "Bearer ${EXAMPLE_API_KEY}" }   # read from the environment, never written
+json_body = { url = "{input}", formats = ["markdown"] }
+extract_path = "data.markdown"
+concurrency = 4
+cost = { per_request = 0.001 }                              # or per_200, or per_credit + cost_header
+```
+
+The cost is divided by the inputs that got a good row, not by the "200 OK" answers: an API that charges $0.001 a
+request and sends a block page on half of them costs $2.00 per 1,000 resolved inputs, and the report says so. A
+command can also stay running and answer one input per line (`protocol = "jsonl-stream"`), so a browser starts once
+per repeat instead of once per input. Two worked examples:
+[docs/http-runner.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/http-runner.md) and
+[examples/presets](https://github.com/benchmarked-hq/scrapeoff/tree/main/examples/presets) (`post-json-api.toml`,
+`get-url-api.toml`).
+
+## Long runs: breaker, resume, optimize
+
+- **Rate-limit breaker**: when more than 40% of a scraper's last 50 inputs were 429, 503 or a block page, or after 10
+  429s in a row, that scraper stops and the others go on. The report says where and at what speed, e.g.
+  "rate-limited at input 212 after 61.0 s, 3.48 req/s sustained". The limits are `[bench]` keys.
+- **`scrapeoff run scrapeoff.toml --resume`**: every finished run is written to `journal.jsonl` as it ends; after a
+  crash or a kill, `--resume` scrapes only what is left. A test killed after 9 seconds and resumed gave the same grades
+  as one that ran straight through.
+- **`scrapeoff optimize scrapeoff-report --out cascade_policy.json`**: from a finished test, simulates chains such as
+  "plain GET, then a browser only when the page needs JavaScript, then a paid API only when that fails", using only
+  what a live chain would see (falseok's verdict, the HTTP status), never the truth file. It prints the chains that are
+  not beaten on both cost and quality and writes the best one as a policy.
+
+All options: [docs/config.md, "Commands"](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md#commands).
 
 ## Privacy and secrets
 
@@ -223,7 +345,11 @@ scrapeoff run scrapeoff.toml --max-cost 1
   secret, password, api key, auth, cookie, session) are written as `[redacted]`.
 - Before writing anything, scrapeoff searches every output (report, HTML, Markdown, badges, rows) for the value of every
   environment variable whose name looks secret (`TOKEN`, `SECRET`, `PASSW`, `API_KEY`, `AUTH`, `COOKIE`; values of
-12 characters or more). If one is found, it refuses to write and exits with code 3.
+12 characters or more). If one is found, it refuses to write `report.json` and exits with code 3. Since 2.0 a finished
+  (maybe paid) test is not thrown away: `rows.jsonl.gz` and a raw `runs.json` are kept, with the secret replaced by
+  `[redacted]`.
+- Header values for `runner = "http"` are written as `${NAME}` in the config and read from the environment when the
+  request is sent, so the key is never in the report.
 
 ## Honest limits
 
@@ -241,6 +367,40 @@ scrapeoff run scrapeoff.toml --max-cost 1
 - Command scrapers are self-reported, and their cost is whatever you declare.
 - The billed cost is checked against each run's final figure on Apify, not against your monthly invoice
   ([docs/cost.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/cost.md)).
+- The small `report.json` holds for scrapers that run once for all inputs. With a scraper run once per input
+  (`{input}`), `report.json` still lists every run, as in 0.1.x, so it grows with inputs x repeats.
+- `--max-cost` stops Apify and `runner = "http"` scrapers. A command scraper spends whatever its own script spends:
+  scrapeoff only counts what you declare.
+- `scrapeoff optimize` has been checked against a replay of the same rows, not against a live chain yet.
+- Page truth goes stale: sites change. `target_drifted` catches the case where the scrapers agree on new content, not
+  every case.
+
+## Upgrading from 0.1.x
+
+```bash
+pip install -U scrapeoff
+```
+
+- **Configs**: unchanged (`config_version = 1`), with one exception: `{inputs:lines}` in a command now stops above
+  64 KB; use `{inputs:file}` for long lists.
+- **Report schema 1 -> 2**: `report.json` no longer holds `inputs.values` and `scrapers.<name>.inputs`; the same data
+  is in `inputs.jsonl.gz` next to it. Keep the two files together when you copy, archive or publish a report. If
+  your own code read those keys, read `inputs.jsonl.gz` instead
+  ([docs/report-schema.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/report-schema.md)).
+- **Grades can move on the same rows**, because 0.1.x was wrong in these cases: real rows called fake (repeated titles,
+  a block word in a real title, JSON in a description, minority row types); optional fields capping a perfect source;
+  stability punishing a failed run twice; a price of 0 counted as filler; "1.299 €" read as 1.299; list mode without
+  yield; a declared cost that ignored coverage; dates more than 1 second apart counted as different. On the
+  Hacker News test the official API went from B 89.41 to A 95.39.
+- **CI**: `scrapeoff check --baseline` accepts a report written by 0.1.x. Because the rules changed, the first
+  comparison may show a jump; if a grade fell for rule reasons, rebuild the baseline with 2.0 from its folder
+  (`scrapeoff report scrapeoff.toml old-folder`, which needs its `rows.jsonl.gz`) or start a fresh baseline. `check`
+  now also fails when a graded scraper becomes ungraded or a baseline scraper is missing.
+- **verify**: 2.0 grades with formula 2 (`grade.identity.formula`). Given a 0.1.x report (schema 1, formula 1),
+  `verify` still checks the files and fingerprints, then stops with one clear line instead of recomputing: verify old
+  reports with the version that wrote them (`pip install 'scrapeoff<2'`), or rebuild them with `scrapeoff report`.
+- **Apify cost**: runs of your own pay-per-event actor are `owner_wholesale` and rentals `rental_plus_usage` instead
+  of `billed`, so their cost no longer appears on badges.
 
 ## License
 

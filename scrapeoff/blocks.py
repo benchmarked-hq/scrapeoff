@@ -96,16 +96,176 @@ CODE_RX = re.compile(r"(?:(?:http|error|http error|status|code) )?(?:40[0-9]|429
 _PIECES = re.compile(r"\s+[|\-–—:]\s+|:\s+")
 STRONG_WORDS = 5             # a phrase this many words long is a sentence, not a name: strong on its own
 _TAGS = re.compile(r"<[^>]+>")
+_NON_WORD_RE = re.compile(r"\W")
+_WS_UNDER_RE = re.compile(r"[\s_]+")
+_STRIP_CHARS = " \t\n.!?:;-|*\"'()[]¡¿"
+_REGEX_META = frozenset(r"\.^$[]()|*+?{")
+
+
+def _safe_prefix_len(pat: str) -> int:
+    """Length of a leading literal prefix safe to factor into a trie (no top-level '|', no following quantifier)."""
+    depth = 0
+    in_cc = False
+    i = 0
+    n = len(pat)
+    while i < n:
+        c = pat[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_cc:
+            if c == "]":
+                in_cc = False
+        elif c == "[":
+            in_cc = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            return 0
+        i += 1
+    k = 0
+    while k < n:
+        c = pat[k]
+        if c in _REGEX_META or not (c.isascii() and (c.isalnum() or c == " ")):
+            break
+        if k + 1 < n and pat[k + 1] in "?*+{":
+            break
+        k += 1
+    return k
+
+
+def _build_trie_pattern(patterns: list[str]) -> str:
+    """Factor common literal ASCII prefixes into a prefix-trie alternation for fast CPython regex matching."""
+    node: dict = {}
+    other: list[str] = []
+    for p in patterns:
+        k = _safe_prefix_len(p)
+        if k >= 2:
+            cur = node
+            for ch in p[:k]:
+                cur = cur.setdefault(ch, {})
+            cur.setdefault("", []).append(p[k:])
+        else:
+            other.append(p)
+
+    def emit(d: dict) -> str:
+        alts: list[str] = []
+        for ch, sub in d.items():
+            if ch == "":
+                for tail in sub:
+                    alts.append(f"(?:{tail})" if tail else "")
+            else:
+                # Compress single-child chains
+                prefix = ch
+                while len(sub) == 1 and "" not in sub:
+                    nxt_ch, nxt_sub = next(iter(sub.items()))
+                    prefix += nxt_ch
+                    sub = nxt_sub
+                body = emit(sub)
+                alts.append(prefix + body)
+        if len(alts) == 1:
+            return alts[0]
+        # Put non-empty alternatives before empty alternative if present
+        non_empty = [a for a in alts if a]
+        has_empty = len(non_empty) < len(alts)
+        joined = "|".join(non_empty)
+        if has_empty:
+            return f"(?:{joined})?"
+        return f"(?:{joined})"
+
+    parts = []
+    if node:
+        parts.append(emit(node))
+    parts.extend(f"(?:{p})" for p in other)
+    return "|".join(parts)
+
+
+_PHRASES_TRIE_PAT = _build_trie_pattern(PHRASES)
+_PHRASES_TRIE_CS = re.compile(_PHRASES_TRIE_PAT)
+_PREFILTER_CACHE: dict[str, tuple[re.Pattern, bool]] = {}
+
+
+def _fold_extra_for_prefilter(pat: str) -> str | None:
+    """Convert an IGNORECASE pattern into an unanchored lowercase prefilter pattern, or None if unsafe."""
+    if "[^" in pat:
+        return None
+    out: list[str] = []
+    i = 0
+    n = len(pat)
+    in_cc = False
+    while i < n:
+        c = pat[i]
+        if c == "\\" and i + 1 < n:
+            nxt = pat[i + 1]
+            if nxt in "AZWDSB":
+                out.append(c + nxt)
+            else:
+                out.append(c + (nxt.lower() if nxt.isascii() else nxt.casefold()))
+            i += 2
+            continue
+        if not in_cc and c == "(" and i + 1 < n and pat[i + 1] == "?":
+            if not pat.startswith("(?:", i):
+                return None
+        if c == "[" and not in_cc:
+            in_cc = True
+            out.append(c)
+        elif c == "]" and in_cc:
+            in_cc = False
+            out.append(c)
+        elif not in_cc and c in "^$":
+            pass
+        else:
+            out.append(c.lower() if c.isascii() else c.casefold())
+        i += 1
+    return "".join(out)
+
+
+def _get_prefilter(extra_rx) -> tuple[re.Pattern, bool]:
+    if extra_rx is None:
+        return _PHRASES_TRIE_CS, True
+    pat = extra_rx.pattern
+    cached = _PREFILTER_CACHE.get(pat)
+    if cached is not None:
+        return cached
+    folded = _fold_extra_for_prefilter(pat)
+    if folded is not None:
+        try:
+            rx = re.compile(_PHRASES_TRIE_PAT + "|" + folded)
+            res = (rx, True)
+            _PREFILTER_CACHE[pat] = res
+            return res
+        except re.error:
+            pass
+    res = (_PHRASES_TRIE_CS, False)
+    _PREFILTER_CACHE[pat] = res
+    return res
+
+
+_MAX_WHOLE_LEN = max(len(w) for w in WHOLE)
+_MAX_SINGLE_WHOLE_LEN = max(len(w) for w in WHOLE if " " not in w)
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"[\s_]+", " ", s).strip(" \t\n.!?:;-|*\"'()[]¡¿").casefold()
+    if "_" in s or "  " in s or "\t" in s or "\n" in s or "\r" in s:
+        s = _WS_UNDER_RE.sub(" ", s)
+    s = s.strip(_STRIP_CHARS)
+    return s.lower() if s.isascii() else s.casefold()
 
 
 def unwrap(s: str) -> str:
     """Text inside a JSON object/array or an HTML snippet stored as a value; the value itself otherwise."""
+    if not s:
+        return s
+    c0 = s[0]
+    if c0 not in " \t\r\n{[<":
+        return s
     t = s.strip()
-    if t[:1] in "{[":
+    if not t:
+        return s
+    t0 = t[0]
+    if t0 in "{[":
         try:
             obj = json.loads(t)
         except ValueError:
@@ -125,44 +285,166 @@ def unwrap(s: str) -> str:
                     walk(v, depth + 1)
         walk(obj)
         return " | ".join(parts)
-    if t[:1] == "<" and _TAGS.search(t):
+    if t0 == "<" and _TAGS.search(t):
         return html.unescape(" | ".join(x.strip() for x in _TAGS.split(t) if x.strip()))
     return s
 
 
+_JSON_ERROR_KEYS = frozenset((
+    "error", "errors", "errormessage", "error_message", "status", "statuscode", "status_code",
+    "response", "blocked", "captcha", "code", "reason",
+))
+
+
 def is_markup(s: str) -> bool:
     """A whole JSON object/array or HTML document where a text value should be."""
+    if len(s) < 2:
+        return False
+    if s[0] not in " \t\r\n{[<":
+        return False
     t = s.strip()
-    if t[:1] in "{[" and t[-1:] in "}]":
+    if len(t) < 2:
+        return False
+    t0 = t[0]
+    if t0 in "{[" and t[-1] in "}]":
         try:
             return isinstance(json.loads(t), (dict, list))
         except ValueError:
             return False
-    low = t[:15].casefold()
-    return low.startswith("<!doctype") or low.startswith("<html")
+    if t0 == "<":
+        low = t[:15].lower()
+        return low.startswith("<!doctype") or low.startswith("<html")
+    return False
+
+
+def is_fake_markup(s: str, *, is_title: bool = False, check_block=None) -> bool:
+    """True when a text field holds an HTML document or an error/block JSON payload (or any JSON in a title field).
+
+    Schema 2: benign JSON code snippets in non-title text fields (e.g. body/description) are not flagged fake.
+    """
+    if len(s) < 2 or s[0] not in " \t\r\n{[<":
+        return False
+    t = s.strip()
+    if len(t) < 2:
+        return False
+    t0 = t[0]
+    if t0 == "<":
+        low = t[:15].lower()
+        return low.startswith("<!doctype") or low.startswith("<html")
+    if t0 in "{[" and t[-1] in "}]":
+        try:
+            obj = json.loads(t)
+        except ValueError:
+            return False
+        if not isinstance(obj, (dict, list)):
+            return False
+        if is_title:
+            return True
+        if check_block is not None and check_block(s) is not None:
+            return True
+        if isinstance(obj, dict):
+            for k in obj:
+                if isinstance(k, str) and k.lower() in _JSON_ERROR_KEYS:
+                    return True
+        return False
+    return False
+
+
+def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool) -> tuple[str, str] | None:
+    if len(s) < 3:
+        return None
+    if s[0] not in " \t\r\n{[<":
+        if s.isdigit() and len(s) != 3:
+            return None
+        t = s
+    else:
+        if not s.strip():
+            return None
+        t = unwrap(s)
+        if len(t) < 3:
+            return None
+        if t.isdigit() and len(t) != 3:
+            return None
+    window = t if len(t) <= SCAN_ALL else t[:SCAN_HEAD]
+    need_phrase_scan = True
+    if window.isascii():
+        wlow = window.lower()
+        if prefilter_rx.search(wlow) is None:
+            if extra_in_pre or extra_rx is None or extra_rx.search(window) is None:
+                need_phrase_scan = False
+    if need_phrase_scan:
+        found = None
+        for piece in _PIECES.split(window):
+            letters = -1
+            for rx in (PHRASES_RX, extra_rx):
+                m = rx.search(piece) if rx is not None else None
+                if m:
+                    if letters < 0:
+                        letters = len(_NON_WORD_RE.sub("", piece))
+                    g = m.group(0)
+                    other = letters - len(_NON_WORD_RE.sub("", g))
+                    if other >= STRONG_EXTRA or len(g.split()) >= STRONG_WORDS:
+                        return "strong", g
+                    found = found or g
+        if found:
+            return "weak", found
+    if len(t) <= 120:
+        has_sp = " " in t or ":" in t
+        if not has_sp:
+            if len(t) <= (_MAX_WHOLE_LEN + 8 if "_" in t else _MAX_SINGLE_WHOLE_LEN + 8):
+                n = _norm(t)
+                if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+                    return "weak", t.strip()
+        else:
+            n = _norm(t)
+            if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+                return "weak", t.strip()
+            pieces = _PIECES.split(t)
+            if len(pieces) > 1:
+                for piece in pieces:
+                    n = _norm(piece)
+                    if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+                        return "weak", piece.strip()
+    return None
+
+
+def make_checker(extra_rx=None, cache_limit: int = 256_000):
+    """Return a fast memoized `hit(s)` function bound to `extra_rx`."""
+    prefilter_rx, extra_in_pre = _get_prefilter(extra_rx)
+    cache: dict = {}
+    _MISSING = object()
+
+    def check_hit(s: str) -> tuple[str, str] | None:
+        if type(s) is not str and not isinstance(s, str):
+            return None
+        ls = len(s)
+        if ls < 3:
+            return None
+        c0 = s[0]
+        if c0 not in " \t\r\n{[<":
+            if ls != 3 and s.isdigit():
+                return None
+            key = s if ls <= SCAN_ALL else (True, s[:SCAN_HEAD])
+        else:
+            key = s
+        res = cache.get(key, _MISSING)
+        if res is not _MISSING:
+            return res
+        res = _hit_uncached(s, extra_rx, prefilter_rx, extra_in_pre)
+        if len(cache) >= cache_limit:
+            cache.clear()
+        cache[key] = res
+        return res
+
+    check_hit.cache = cache
+    check_hit.cache_limit = cache_limit
+    check_hit.uncached = lambda s: _hit_uncached(s, extra_rx, prefilter_rx, extra_in_pre)
+    return check_hit
 
 
 def hit(s: str, extra_rx=None) -> tuple[str, str] | None:
     """('strong'|'weak', matched text) or None for one string value."""
-    if not isinstance(s, str) or not s.strip():
+    if type(s) is not str and not isinstance(s, str):
         return None
-    t = unwrap(s)
-    window = t if len(t) <= SCAN_ALL else t[:SCAN_HEAD]
-    found = None
-    for piece in _PIECES.split(window):
-        letters = len(re.sub(r"\W", "", piece))
-        for rx in (PHRASES_RX, extra_rx):
-            m = rx.search(piece) if rx is not None else None
-            if m:
-                other = letters - len(re.sub(r"\W", "", m.group(0)))
-                if other >= STRONG_EXTRA or len(m.group(0).split()) >= STRONG_WORDS:
-                    return "strong", m.group(0)
-                found = found or m.group(0)
-    if found:
-        return "weak", found
-    if len(t) <= 120:
-        for piece in [t, *_PIECES.split(t)]:
-            n = _norm(piece)
-            if n in WHOLE or CODE_RX.fullmatch(n):
-                return "weak", piece.strip()
-    return None
+    prefilter_rx, extra_in_pre = _get_prefilter(extra_rx)
+    return _hit_uncached(s, extra_rx, prefilter_rx, extra_in_pre)
