@@ -1,13 +1,18 @@
 <h1><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/logo-64.svg" width="48" alt="scrapeoff logo"> scrapeoff</h1>
 
-**Put your scrapers in a scrapeoff.**
+**Put your scrapers in a scrapeoff.** Benchmark scrapers on the same inputs and catch silent breakage in CI.
 
 scrapeoff runs several scrapers on the same inputs and measures them the same way: coverage, filled fields, fake rows
 (block pages, captchas, filler), stability between repeats, disagreement, speed and cost.
 It writes a report with a fixed schema, an A–F grade per scraper and a README badge, and it fails CI when a scraper gets worse.
-A scraper is any program that prints JSON, or an actor on Apify.
+A scraper is any command that prints JSON or JSONL, an HTTP endpoint set in the config (`runner = "http"`), or an actor on Apify.
+Why: scrapers break quietly (a block page saved as a row, a field that turned empty, a repeat that disagrees with the first run), and a 200 status or a row count hides it. One scraper alone works too: the nightly check compares it with its own last good run.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.svg" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
+
+How a run goes:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-light.svg" alt="How a scrapeoff run works: the same inputs go to every scraper, falseok reads every row, and the run ends in a report, an A to F grade and a CI exit code"></picture>
 
 ## What's new in 3.1.1
 
@@ -102,7 +107,7 @@ Open `scrapeoff-report/report.html` in a browser. Then try the CI gate:
 scrapeoff check scrapeoff-report/report.json --min-grade B
 ```
 
-It prints `ok: lookup-api A; app-page A` and exits 0; a scraper below B would print `FAIL ...` and exit 1.
+It prints `ok` with each scraper's grade and exits 0 (a `?` after a grade means provisional: under 100 inputs); a scraper below B would print `FAIL ...` and exit 1.
 
 Your own scrapers: `scrapeoff init --from sample.json` reads the output of one of them (JSON or JSONL) and writes a
 starting `scrapeoff.toml` with the fields, their types and a key. Add your inputs and a second scraper, then run.
@@ -115,7 +120,7 @@ A real run on 9 Dec 2026: the official Hacker News API against the Algolia searc
 twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other;
 `parallel = 2` in `[bench]` starts them at the same time.
 
-With the 2.0 rules: official API **A 95.39** (96.8% covered), Algolia **B 88.89** (88.9% covered), 0 fake rows each.
+With the 3.0 rules and the 3,209 posts deleted since left out (`gone_when`): official API **A 99.98** (100.0% covered), Algolia **B 80.83** (91.8% covered), 0 fake rows each. The 2.0 rules, counting those posts, gave A 95.39 and B 88.89.
 0.1.1 flagged 236 and 238 real posts as fake (different posts with the same title, and a real story called "Are You a
 Human?") and gave B 89.41 and B 83.54. The search API missed 11,106 posts in both repeats; of the 177,786 rows both
 returned for the same post and repeat, 64 have a different author and 2 a different title. Rebuilding this report
