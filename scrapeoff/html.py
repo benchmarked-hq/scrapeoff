@@ -115,6 +115,21 @@ def _fmt_ipm(v) -> str:
     return f"{fv:.1f}/m"
 
 
+def _tile_num(v: float, unit: str = "") -> str:
+    """At most 5 characters for a sub-grade tile: 65.3 -> 65, 5952 -> 6.0k, 26433 -> 26k, 0.015 -> .015."""
+    if v >= 10000:
+        return f"{v / 1000:.0f}k"
+    if v >= 1000:
+        return f"{v / 1000:.1f}k"
+    if v >= 10:
+        return f"{v:.0f}"
+    if v == 0:
+        return f"{unit}0"
+    t = f"{v:.3g}"
+    t = t[1:] if t.startswith("0.") else t
+    return (unit + t) if len(unit + t) <= 5 else t
+
+
 def format_axes_text(axes: dict, *, ipm=None) -> str:
     """Compact single-line summary of the 6 Formula 3 sub-grades for Markdown and CLI."""
     axes = _d(axes)
@@ -221,7 +236,7 @@ h2{font:600 .78rem/1 %(mono)s;letter-spacing:.08em;text-transform:uppercase;colo
 padding-top:1rem;border-top:1px solid var(--rule)}
 h3{font-size:.95rem;margin:0 0 .5rem;line-height:1.3}
 .mu{color:var(--mu)}
-.cards,.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:1rem}
+.cards,.dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem}
 .cards{margin-top:2rem}.dgrid{grid-template-columns:repeat(auto-fill,minmax(20rem,1fr))}
 .card{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:1.1rem;min-width:0}
 .card h3 small{display:block;font-weight:400;color:var(--mu);font-size:.78rem}
@@ -400,16 +415,20 @@ def _axes_strip(axes: dict, *, ipm=None) -> str:
     if sltr and _num(ssc):
         ssub = f"{round(float(ssc))}"
     elif _num(raw_ipm):
-        ssub = _fmt_ipm(raw_ipm)
+        ssub = _tile_num(float(raw_ipm))
+        ssub = ssub + "/m" if len(ssub) <= 3 else ssub
     else:
         ssub = "–"
-    tiles.append(f'<div class="ax"><small>{e(slbl)}</small><b style="color:{scol}">{e(sltr or "—")}</b><em>{e(ssub)}</em></div>')
+    stip = f' title="{e(_fmt_ipm(raw_ipm))} inputs per minute"' if _num(raw_ipm) else ""
+    tiles.append(f'<div class="ax"{stip}><small>{e(slbl)}</small><b style="color:{scol}">{e(sltr or "—")}</b><em>{e(ssub)}</em></div>')
     cst = _d(axes.get("cst"))
     cltr = cst.get("letter")
     cdisp = cst.get("display") or cltr or "?"
     ccol = on_dark(COLORS[cltr]) if cltr in COLORS and cltr is not None else TILE_OFF_FG
-    csub = fmt_usd(cst["usd_per_1k_good_rows"]) if _num(cst.get("usd_per_1k_good_rows")) else "–"
-    tiles.append(f'<div class="ax"><small>CST</small><b style="color:{ccol}">{e(cdisp)}</b><em>{e(csub)}</em></div>')
+    cv = cst.get("usd_per_1k_good_rows")
+    csub = _tile_num(float(cv), "$") if _num(cv) else "–"
+    ctip = f' title="{e(fmt_usd(cv))} per 1k good rows"' if _num(cv) else ""
+    tiles.append(f'<div class="ax"{ctip}><small>CST</small><b style="color:{ccol}">{e(cdisp)}</b><em>{e(csub)}</em></div>')
     return '<div class="axes" aria-label="dimension sub-grades">' + "".join(tiles) + "</div>"
 
 
