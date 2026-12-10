@@ -30,7 +30,7 @@ A scraper is any program that prints JSON, or an actor on Apify.
 - **Honest small samples**: under 100 inputs the letter is provisional (`A?`), and a grade band from the 95% interval
   sits next to the score.
 - **Old numbers on demand**: `[grade] formula = 2` or `--formula 2` gives the 2.x grade byte for byte. The GitHub
-  Action keeps installing 2.0.0 until you set `scrapeoff-version: 3.0.0`.
+  Action `@v2` installs 3.1; `@v1` stays on 2.0.0.
 
 ## What's new in 2.0
 
