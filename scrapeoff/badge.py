@@ -102,9 +102,12 @@ def badge_label(rep: dict, name: str) -> str:
 
 
 def badge_message(rep: dict, name: str) -> str:
-    """Badge text, e.g. `A · 98% covered · $0.30/1k · n=100`."""
+    """Badge text, e.g. `A · 98% covered · $0.30/1k · n=100` (`A?` when provisional)."""
     s = _d(_d(rep.get("scrapers")).get(name))
-    parts = [_letter(rep, name) or "ungraded"]
+    letter = _letter(rep, name)
+    provisional = bool(_d(s.get("grade")).get("provisional"))
+    head = (f"{letter}?" if provisional else letter) if letter else "ungraded"
+    parts = [head]
     cov = coverage_pct(s.get("coverage"))
     if cov is not None:
         parts.append(f"{cov}% covered")

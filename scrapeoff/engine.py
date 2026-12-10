@@ -91,7 +91,7 @@ class CompactInputs:
     and full list[dict] materialization via to_list().
     """
 
-    __slots__ = ("resolved", "good_rows", "rows", "errors", "duration_s", "repeats")
+    __slots__ = ("resolved", "good_rows", "rows", "errors", "duration_s", "repeats", "gone")
 
     def __init__(
         self,
@@ -101,6 +101,7 @@ class CompactInputs:
         errors: dict[int, list[str]],
         duration_s: dict[int, float],
         repeats: int,
+        gone: bytearray | None = None,
     ):
         self.resolved = resolved
         self.good_rows = good_rows
@@ -108,6 +109,7 @@ class CompactInputs:
         self.errors = errors
         self.duration_s = duration_s
         self.repeats = repeats
+        self.gone = gone
 
     def __len__(self) -> int:
         return len(self.resolved)
@@ -119,6 +121,7 @@ class CompactInputs:
         errs = self.errors
         durs = self.duration_s
         rep = self.repeats
+        gone = self.gone
         return [
             {
                 "index": i,
@@ -127,7 +130,7 @@ class CompactInputs:
                 "rows": rows[i],
                 "errors": errs.get(i, []),
                 "duration_s": durs.get(i),
-                "state": "resolved" if r == rep else ("partial" if r else "missed"),
+                "state": "gone" if (gone is not None and gone[i]) else ("resolved" if r == rep else ("partial" if r else "missed")),
             }
             for i, r in enumerate(res)
         ]
@@ -139,9 +142,12 @@ class CompactInputs:
         errs = self.errors
         durs = self.duration_s
         rep = self.repeats
+        gone = self.gone
         total = 0
         top: list[dict] = []
         for i, r in enumerate(res):
+            if gone is not None and gone[i]:
+                continue
             if r != rep:
                 total += 1
                 if len(top) < cap:
@@ -164,9 +170,10 @@ class CompactInputs:
         errs = self.errors
         durs = self.duration_s
         rep = self.repeats
+        gone = self.gone
         has_errs = bool(errs)
         has_durs = bool(durs)
-        if not has_errs and not has_durs:
+        if not has_errs and not has_durs and gone is None:
             lines = [
                 f'{nxt}{{"index":{i},"resolved":{r},"good_rows":{good[i]},"rows":{rows[i]},"errors":[],"duration_s":null,"state":"{"resolved" if r == rep else ("partial" if r else "missed")}"}}'
                 for i, r in enumerate(res)
@@ -175,7 +182,7 @@ class CompactInputs:
             lines = []
             append = lines.append
             for i, r in enumerate(res):
-                st = "resolved" if r == rep else ("partial" if r else "missed")
+                st = "gone" if (gone is not None and gone[i]) else ("resolved" if r == rep else ("partial" if r else "missed"))
                 es = compact_encode(errs[i]) if (has_errs and i in errs) else "[]"
                 ds = compact_encode(durs[i]) if (has_durs and i in durs) else "null"
                 append(
@@ -192,11 +199,12 @@ class CompactInputs:
         errs = self.errors
         durs = self.duration_s
         rep = self.repeats
+        gone = self.gone
         for i, t in enumerate(theirs):
             if type(t) is not dict:
                 return False
             r = res[i]
-            st = "resolved" if r == rep else ("partial" if r else "missed")
+            st = "gone" if (gone is not None and gone[i]) else ("resolved" if r == rep else ("partial" if r else "missed"))
             ti = t.get("index")
             tr = t.get("resolved")
             tg = t.get("good_rows")
@@ -235,12 +243,13 @@ class CompactInputs:
         errs = self.errors
         durs = self.duration_s
         rep = self.repeats
+        gone = self.gone
         has_errs = bool(errs)
         has_durs = bool(durs)
         canon = canonical_json
         buf: list[str] = []
         append = buf.append
-        if not has_errs and not has_durs:
+        if not has_errs and not has_durs and gone is None:
             for i, r in enumerate(res):
                 st = "resolved" if r == rep else ("partial" if r else "missed")
                 append(f"{i}\t{r}\t{good[i]}\t{rows[i]}\t{st}\t[]\tnull\n")
@@ -249,7 +258,7 @@ class CompactInputs:
                     buf.clear()
         else:
             for i, r in enumerate(res):
-                st = "resolved" if r == rep else ("partial" if r else "missed")
+                st = "gone" if (gone is not None and gone[i]) else ("resolved" if r == rep else ("partial" if r else "missed"))
                 es = canon(errs[i]) if (has_errs and i in errs) else "[]"
                 ds = canon(durs[i]) if (has_durs and i in durs) else "null"
                 append(f"{i}\t{r}\t{good[i]}\t{rows[i]}\t{st}\t{es}\t{ds}\n")
@@ -351,6 +360,7 @@ class _FieldCodec:
         self._fo_skip_digits = fo_skip_digits
         self._min = spec.min
         self._max = spec.max
+        self._nonzero = spec.nonzero
         self._enum_set = frozenset(v.casefold() for v in spec.values or []) if spec.type == "enum" else None
         self._pat_rx = re.compile(spec.pattern) if spec.type == "regex" and spec.pattern else None
         self._cache_limit = cache_limit
@@ -458,7 +468,11 @@ class _FieldCodec:
                     ok, reason = (True, "ok") if sl in self._enum_set else (False, "type")
                 elif t == "number" or money:
                     n = parse_number(s)
-                    if n is not None and (self._min is None or n >= self._min) and (self._max is None or n <= self._max):
+                    if n is None:
+                        ok, reason = False, "type"
+                    elif self._nonzero and n == 0.0:
+                        ok, reason = False, "nonzero"
+                    elif (self._min is None or n >= self._min) and (self._max is None or n <= self._max):
                         ok, reason = True, "ok"
                     else:
                         ok, reason = False, "type"
@@ -534,9 +548,13 @@ class _FieldCodec:
                 res = (False, "type", 1 if not self.is_key else 0)
             else:
                 if math.isfinite(vf):
-                    ok = (self._min is None or vf >= self._min) and (self._max is None or vf <= self._max)
                     code = 0 if self.is_key else self._intern_val((vf, None))
-                    res = (True, "ok", code) if ok else (False, "type", code)
+                    if self._nonzero and vf == 0.0:
+                        res = (False, "nonzero", code)
+                    elif (self._min is None or vf >= self._min) and (self._max is None or vf <= self._max):
+                        res = (True, "ok", code)
+                    else:
+                        res = (False, "type", code)
                 else:
                     res = (False, "type", 1 if not self.is_key else 0)
         elif t == "bool":
@@ -685,7 +703,12 @@ class _ScraperState:
         self.inp_arr = array("i")
         self.key_arr = array("i")
         self.mask_arr = array("Q") if self.n_fields <= 64 else []
+        self.filler_mask_arr = array("Q") if self.n_fields <= 64 else []
+        self.nm_fail_mask_arr = array("Q") if self.n_fields <= 64 else []
         self.err_arr = bytearray()
+        self.dup_arr = bytearray()
+        self.gone_matched_arr = bytearray()
+        self.throttled_429_rows = 0
         self.codes: list[array | None] = [
             None if j == key_idx else (array("q") if field_specs[j].type in ("date", "text") else array("I"))
             for j in range(self.n_fields)
@@ -697,6 +720,9 @@ class _ScraperState:
         self.row_latencies: list[float] = []
         self.falseok_issues: dict[int, list] = {}
         self.good_arr: bytearray = bytearray()
+        self.chosen_arr: array | None = None
+        self.chosen_map: dict[int, int] | None = None
+        self.chosen_count: int = 0
         self.match_idx: dict[int, int] = {}
         self.match_arr: array | None = None
         self.match_count: int = 0
@@ -1079,6 +1105,41 @@ class _TopK:
         return [p for _, p in self.items]
 
 
+def _gone_eq(val, target) -> bool:
+    """Strict equality for gone_when rules: bool never matches int (True != 1, False != 0)."""
+    if isinstance(target, bool):
+        return isinstance(val, bool) and val is target
+    if isinstance(val, bool):
+        return False
+    return val == target
+
+
+def _compile_gone_rules(gone_when: list[dict], spec) -> list[tuple[str | None, object, object]]:
+    """Precompile (flat_key_or_None, extractor_or_None, target_value) tuples for one scraper."""
+    out = []
+    for rule in gone_when:
+        fld = rule["field"]
+        path = spec.map.get(fld, fld)
+        if "." not in path:
+            out.append((path, None, rule["equals"]))
+        else:
+            out.append((None, compile_path(path), rule["equals"]))
+    return out
+
+
+def _status_int(raw: dict) -> int | None:
+    st = raw.get("status")
+    if st is None:
+        st = raw.get("status_code")
+    if isinstance(st, bool) or st is None:
+        return None
+    if isinstance(st, int):
+        return st
+    if isinstance(st, str) and st.isdigit():
+        return int(st)
+    return None
+
+
 def _evaluate_core(
     cfg: Config,
     doc: dict,
@@ -1092,7 +1153,7 @@ def _evaluate_core(
     known_run_fps: dict[int, str] | None = None,
 ) -> tuple[dict, StreamMeta | None]:
     from .bench import plan_runs
-    from .grade import grade
+    from .grade import ORDER, SOLO_GONE_MAX, attach_peer_speed, grade
 
     try:
         from falseok.data import check_rows as falseok_check_rows
@@ -1100,12 +1161,16 @@ def _evaluate_core(
         falseok_check_rows = None
     has_falseok_data = falseok_check_rows is not None
 
+    formula = cfg.grade.formula if hasattr(cfg, "grade") else 3
+    use_f3 = formula != 2
     runs = doc["runs"]
     n_runs = len(runs)
     n_inputs = len(cfg.inputs)
     repeats = cfg.bench.repeats
     is_page_mode = cfg.bench.mode == "page"
     detail = cfg.bench.mode in ("detail", "page")
+    gone_when = getattr(cfg.bench, "gone_when", None) or []
+    track_gone = use_f3 and (bool(gone_when) or is_page_mode)
     key_name = cfg.bench.key
     field_names = list(cfg.fields)
     field_specs = [cfg.fields[f] for f in field_names]
@@ -1189,6 +1254,9 @@ def _evaluate_core(
     states: dict[str, _ScraperState] = {
         s.name: _ScraperState(s, field_names, field_specs, key_idx) for s in cfg.scrapers
     }
+    gone_rules_by_scraper = {
+        s.name: _compile_gone_rules(gone_when, s) for s in cfg.scrapers
+    } if (track_gone and gone_when) else {}
     key_to_id: dict[str, int] = {}
     id_to_key: list[str] = []
 
@@ -1310,7 +1378,11 @@ def _evaluate_core(
     st_inp_app = None
     st_key_app = None
     st_mask_app = None
+    st_fmask_app = None
+    st_nmmask_app = None
     st_err_app = None
+    st_gone_app = None
+    st_gone_rules = None
     st_per_in_errors = None
     st_add_fake = None
     key_to_id_get = key_to_id.get
@@ -1346,7 +1418,11 @@ def _evaluate_core(
                     st_inp_app = st.inp_arr.append
                     st_key_app = st.key_arr.append
                     st_mask_app = st.mask_arr.append
+                    st_fmask_app = st.filler_mask_arr.append
+                    st_nmmask_app = st.nm_fail_mask_arr.append
                     st_err_app = st.err_arr.append
+                    st_gone_app = st.gone_matched_arr.append
+                    st_gone_rules = gone_rules_by_scraper.get(sname)
                     st_per_in_errors = st.per_in_errors
                     st_add_fake = st.add_fake
                 else:
@@ -1419,6 +1495,8 @@ def _evaluate_core(
 
                 # Validate & canonicalize with inlined cache, unboxed int/key fast paths, & merged falseok block_text
                 mask = 0
+                filler_mask = 0
+                nm_fail_mask = 0
                 row_codes = [0] * n_fields
                 fo_plain = True
                 fo_row_hit_j = -1
@@ -1466,6 +1544,7 @@ def _evaluate_core(
                                 row_codes[j] = c_val
                                 continue
                             st_failures[j]["type"] += 1
+                            nm_fail_mask |= (1 << j)
                             st_codes_app[j](1)
                             row_codes[j] = 1
                             continue
@@ -1486,12 +1565,35 @@ def _evaluate_core(
                         mask |= (1 << j)
                         st_vcounts[j] += 1
                     else:
-                        st_failures[j][res[1]] += 1
+                        reason_j = res[1]
+                        st_failures[j][reason_j] += 1
+                        if reason_j == "filler":
+                            filler_mask |= (1 << j)
+                            nm_fail_mask |= (1 << j)
+                        elif reason_j != "missing":
+                            nm_fail_mask |= (1 << j)
                     if j != key_idx:
                         c_val = res[2]
                         st_codes_app[j](c_val)
                         row_codes[j] = c_val
                 st_mask_app(mask)
+                if use_f3:
+                    st_fmask_app(filler_mask)
+                    st_nmmask_app(nm_fail_mask)
+                    st_http = _status_int(raw) if ("status" in raw or "status_code" in raw) else None
+                    if st_http == 429:
+                        st.throttled_429_rows += 1
+                    if track_gone:
+                        g_hit = 0
+                        if is_page_mode and st_http in (404, 410):
+                            g_hit = 1
+                        elif st_gone_rules:
+                            for g_fk, g_ext, g_eq in st_gone_rules:
+                                gv = raw_get(g_fk) if g_fk is not None else g_ext(raw)
+                                if _gone_eq(gv, g_eq):
+                                    g_hit = 1
+                                    break
+                        st_gone_app(g_hit)
 
                 # Streaming falseok_data (duplicates, block_text, field_emptied)
                 if rbuf.track_falseok:
@@ -1771,7 +1873,11 @@ def _evaluate_core(
     resolved_ri_by_scraper: dict[str, array] = {}
     good_ri_counts_by_scraper: dict[str, Counter] = {}
     best_good_per_ri: dict[int, int] = {}
+    any_scraper_good_input = bytearray(n_inputs) if track_gone else None
+    any_scraper_gone_candidate = bytearray(n_inputs) if track_gone else None
+    per_scraper_loop_a: dict[str, tuple] = {}
 
+    # Pass 2A: mark hollow, duplicates, good rows, oracle, and gone candidates across all scrapers
     for s in cfg.scrapers:
         st = states[s.name]
         n = st.row_count
@@ -1817,6 +1923,8 @@ def _evaluate_core(
 
         good_arr = bytearray(n)
         st.good_arr = good_arr
+        dup_arr = bytearray(n) if use_f3 else None
+        st.dup_arr = dup_arr if dup_arr is not None else bytearray()
 
         run_arr = st.run_arr
         rep_arr = st.rep_arr
@@ -1825,6 +1933,7 @@ def _evaluate_core(
         mask_arr = st.mask_arr
         err_arr = st.err_arr
         fake_map = st.fake_map
+        gone_m_arr = st.gone_matched_arr if track_gone else None
 
         # Dense per-run duplicate bitmap when small enough (400 KB vs 14 MiB set[int] on HN 100k)
         use_flat_dup = has_key and n_things > 0 and n_runs > 0 and n_runs * n_things <= 10_000_000
@@ -1867,6 +1976,8 @@ def _evaluate_core(
                 linked_count += 1
                 if inp < n_inputs:
                     per_in_rows[inp] += 1
+                    if track_gone and gone_m_arr[i]:
+                        any_scraper_gone_candidate[inp] = 1
             is_dup = False
             if has_key:
                 kid = key_arr[i]
@@ -1888,6 +1999,8 @@ def _evaluate_core(
                             dup_count += 1
                         else:
                             seen_keys.add(rk_int)
+            if is_dup and dup_arr is not None:
+                dup_arr[i] = 1
             is_good = (
                 inp >= 0
                 and (i not in fake_map)
@@ -1900,6 +2013,8 @@ def _evaluate_core(
                 good_count += 1
                 if inp < n_inputs:
                     per_in_good[inp] += 1
+                    if track_gone:
+                        any_scraper_good_input[inp] = 1
                 rep = rep_arr[i]
                 if covered_ba is not None and inp < n_inputs:
                     ri_flat = rep * n_inputs + inp
@@ -1967,6 +2082,10 @@ def _evaluate_core(
                         per_in_resolved[idx] += 1
         del covered, covered_ba
 
+        st.chosen_arr = chosen_arr
+        st.chosen_map = chosen
+        st.chosen_count = chosen_count
+
         if detail:
             res_ri = array("I")
             if chosen_arr is not None:
@@ -1985,6 +2104,45 @@ def _evaluate_core(
             for ri_flat, cnt in good_ri_counts.items():
                 if cnt > best_good_per_ri.get(ri_flat, 0):
                     best_good_per_ri[ri_flat] = cnt
+
+        per_scraper_loop_a[s.name] = (
+            linked_count, dup_count, good_count, error_rows, covered_n,
+            per_in_rows, per_in_good, per_in_resolved,
+        )
+
+    # Compute confirmed gone inputs (at least one scraper matched gone_when/404/410 AND no scraper got a good row)
+    gone_input_ba: bytearray | None = None
+    n_gone = 0
+    if track_gone and any_scraper_gone_candidate is not None and any_scraper_good_input is not None:
+        gone_input_ba = bytearray(n_inputs)
+        for idx_i in range(n_inputs):
+            if any_scraper_gone_candidate[idx_i] and not any_scraper_good_input[idx_i]:
+                gone_input_ba[idx_i] = 1
+                n_gone += 1
+        if n_gone == 0:
+            gone_input_ba = None
+    del any_scraper_good_input, any_scraper_gone_candidate
+    n_live = n_inputs - n_gone
+    req_indices = tuple(j for j, sp in enumerate(field_specs) if sp.required)
+    fake_inp_counts_by_scraper: dict[str, Counter] = {}
+
+    # Pass 2B: assemble per-scraper measures, mutually exclusive integrity counts, and input-level Wilson CIs
+    for s in cfg.scrapers:
+        st = states[s.name]
+        n = st.row_count
+        (linked_count, dup_count, good_count, error_rows, covered_n,
+         per_in_rows, per_in_good, per_in_resolved) = per_scraper_loop_a[s.name]
+
+        mask_arr = st.mask_arr
+        inp_arr = st.inp_arr
+        err_arr = st.err_arr
+        dup_arr = st.dup_arr
+        fake_map = st.fake_map
+        gone_m_arr = st.gone_matched_arr
+        good_arr = st.good_arr
+        chosen_arr = st.chosen_arr
+        chosen = st.chosen_map
+        chosen_count = st.chosen_count
 
         fields_out = {}
         if detail:
@@ -2024,7 +2182,54 @@ def _evaluate_core(
                     "required": field_specs[j].required,
                     "failures": dict(sorted(st.field_failures[j].items())),
                 }
-        del chosen, chosen_arr
+
+        # Mutually exclusive integrity breakdown & gone-input row accounting (Formula 3)
+        integ_fake = 0
+        integ_noise = 0
+        integ_req_fail = 0
+        gone_tombstone_rows = 0
+        s_gone_rows = 0
+        s_gone_inputs_set: set[int] = set()
+        req_linked_valid = [0] * len(req_indices)
+        linked_non_gone = 0
+        cleared_page_gone: set[int] = set()
+        if use_f3:
+            has_gone = gone_input_ba is not None
+            for i in range(n):
+                inp = inp_arr[i]
+                is_gone_row = has_gone and 0 <= inp < n_inputs and gone_input_ba[inp] == 1
+                if is_gone_row:
+                    s_gone_rows += 1
+                    if track_gone and gone_m_arr[i]:
+                        s_gone_inputs_set.add(inp)
+                if inp >= 0 and not is_gone_row:
+                    linked_non_gone += 1
+                    m_i = mask_arr[i]
+                    for rk_i, rj in enumerate(req_indices):
+                        if m_i & (1 << rj):
+                            req_linked_valid[rk_i] += 1
+                if is_page_mode and is_gone_row and track_gone and gone_m_arr[i]:
+                    # Confirmed 404/410 page on a gone input: tombstone, not fake or noise
+                    gone_tombstone_rows += 1
+                    if i in fake_map:
+                        cleared_page_gone.add(i)
+                    if err_arr[i] and not good_arr[i]:
+                        error_rows -= 1
+                    continue
+                if i in fake_map:
+                    integ_fake += 1
+                elif dup_arr[i] or (err_arr[i] and not good_arr[i]) or inp < 0:
+                    integ_noise += 1
+                elif not good_arr[i]:
+                    if is_gone_row:
+                        gone_tombstone_rows += 1
+                    else:
+                        integ_req_fail += 1
+            if cleared_page_gone:
+                for ci in cleared_page_gone:
+                    del fake_map[ci]
+            if is_page_mode and fake_map:
+                fake_inp_counts_by_scraper[s.name] = Counter(inp_arr[i] for i in fake_map if inp_arr[i] >= 0)
 
         fake_reasons = Counter(r.split(":")[0] for reasons in fake_map.values() for r in reasons)
         fake_rows = len(fake_map)
@@ -2050,6 +2255,11 @@ def _evaluate_core(
             cost_usd = round(s.declared_per_1k * attempted / 1000, 6)
         duration = sum(float(r.get("duration_s") or 0) for r in my_runs)
         req = [fields_out[f]["value"] for f, sp in cfg.fields.items() if sp.required and fields_out[f]["value"] is not None]
+        req_min_linked = (
+            min(cnt / linked_non_gone for cnt in req_linked_valid)
+            if (use_f3 and linked_non_gone > 0 and req_indices)
+            else None
+        )
 
         per_in_dur: dict[int, float] = {}
         run_durs: list[float] = []  # latența e pe rulare, nu suma pe intrare
@@ -2067,7 +2277,8 @@ def _evaluate_core(
                     elst.append(f"run {r['status']}" + (f": {str(r['error'])[:200]}" if r.get("error") else ""))
 
         compact_inputs_by_scraper[s.name] = CompactInputs(
-            per_in_resolved, per_in_good, per_in_rows, per_in_errs, per_in_dur, repeats
+            per_in_resolved, per_in_good, per_in_rows, per_in_errs, per_in_dur, repeats,
+            gone=gone_input_ba,
         )
 
         lat_samples = run_durs if run_durs else st.row_latencies
@@ -2079,22 +2290,40 @@ def _evaluate_core(
         if lat_stats is not None:
             speed_out["latency_s"] = lat_stats
 
-        # Free arrays no longer needed for this scraper
+        # Free arrays no longer needed for this scraper (mask/filler/chosen/rep freed after fields_f3)
         st.run_arr = array("i")
-        st.rep_arr = array("H")
-        st.mask_arr = array("Q")
+        if not use_f3:
+            st.rep_arr = array("H")
+            st.mask_arr = array("Q")
+            st.chosen_arr = None
+            st.chosen_map = None
         st.err_arr = bytearray()
+        st.dup_arr = bytearray()
+        st.gone_matched_arr = bytearray()
         st.row_latencies.clear()
         st.fake_map.clear()
 
         falseok_data = [{"run": rn, "issues": iss} for rn, iss in sorted(st.falseok_issues.items())]
 
-        cov_m = _ratio(covered_n, n_inputs * repeats)
-        cov_m["wilson_95"] = wilson_ci(covered_n, n_inputs * repeats)
-        gr_m = _ratio(good_count, n - error_rows)
-        gr_m["wilson_95"] = wilson_ci(good_count, n - error_rows)
+        if use_f3:
+            cov_den = n_live * repeats
+            cov_m = _ratio(covered_n, cov_den)
+            cov_m["wilson_95"] = wilson_ci(covered_n / repeats, n_live) if (repeats > 0 and n_live > 0) else wilson_ci(0, 0)
+            gr_den = n - error_rows - gone_tombstone_rows
+            gr_m = _ratio(good_count, gr_den)
+            if repeats > 0 and gr_den > 0 and n_live > 0:
+                gr_n_in = min(float(n_live), gr_den / repeats)
+                gr_p = good_count / gr_den
+                gr_m["wilson_95"] = wilson_ci(gr_p * gr_n_in, gr_n_in)
+            else:
+                gr_m["wilson_95"] = wilson_ci(0, 0)
+        else:
+            cov_m = _ratio(covered_n, n_inputs * repeats)
+            cov_m["wilson_95"] = wilson_ci(covered_n, n_inputs * repeats)
+            gr_m = _ratio(good_count, n - error_rows)
+            gr_m["wilson_95"] = wilson_ci(good_count, n - error_rows)
 
-        scrapers_out[s.name] = {
+        s_dict = {
             "scraper": s.name,
             "kind": s.kind,
             "verifiable": s.kind == "apify",
@@ -2132,9 +2361,27 @@ def _evaluate_core(
             },
             "falseok_data": falseok_data,
         }
+        if use_f3:
+            s_dict["inputs_gone"] = {
+                "count": len(s_gone_inputs_set),
+                "share": round(len(s_gone_inputs_set) / n_inputs, 6) if n_inputs else 0.0,
+                "rows": s_gone_rows,
+                "excluded": n_gone,
+            }
+            s_dict["integrity"] = {
+                "rows_returned": n,
+                "fake": integ_fake,
+                "noise": integ_noise,
+                "req_fail": integ_req_fail,
+            }
+            s_dict["required_min_linked"] = req_min_linked
+            if n > 0 and st.throttled_429_rows > 0:
+                s_dict["throttled_429_rate"] = st.throttled_429_rows / n
+        scrapers_out[s.name] = s_dict
         rl_info = (doc.get("rate_limited") or {}).get(s.name)
         if rl_info is not None:
             scrapers_out[s.name]["rate_limited"] = rl_info
+    del per_scraper_loop_a
 
     # --- Stability ---
     non_vol_indices = [j for j, sp in enumerate(field_specs) if not sp.volatile and j != key_idx]
@@ -2318,7 +2565,7 @@ def _evaluate_core(
         values_part = 1 - changed / compared if compared else None
         score = values_part if values_part is not None else 1.0
         stab_ex_pending[s.name] = pending_ex
-        scrapers_out[s.name]["stability"] = {
+        stab_d = {
             "runs_ok": {"value": round(runs_part, 6), "numerator": ok_runs, "denominator": len(mine), "n": len(mine)},
             "values_same": {
                 "value": round(values_part, 6) if values_part is not None else None,
@@ -2330,6 +2577,27 @@ def _evaluate_core(
             "same_rows_between_repeats": overlap,
             "examples": [],
         }
+        if use_f3:
+            ok_rep_set = {r.get("repeat") for r in mine if r.get("status") == "ok" and isinstance(r.get("repeat"), int)}
+            if len(ok_rep_set) >= 2:
+                if use_flat_match:
+                    ok_non_empty = [r for r in ok_rep_set if 0 <= r < repeats and st.rep_match_counts[r] > 0]
+                    if len(ok_non_empty) == 0:
+                        overlap_ok = 1.0
+                    elif len(ok_non_empty) < len(ok_rep_set):
+                        overlap_ok = 0.0
+                    else:
+                        overlap_ok = overlap if overlap is not None else 1.0
+                else:
+                    ok_non_empty = [r for r in ok_rep_set if 0 <= r < repeats and seen_by_rep[r]]
+                    if len(ok_non_empty) == 0:
+                        overlap_ok = 1.0
+                    elif len(ok_non_empty) < len(ok_rep_set):
+                        overlap_ok = 0.0
+                    else:
+                        overlap_ok = overlap if overlap is not None else 1.0
+                stab_d["same_rows_between_repeats_ok"] = overlap_ok
+        scrapers_out[s.name]["stability"] = stab_d
 
     # --- Truth / Correctness (and Page mode evaluation) ---
     truth = None
@@ -2434,8 +2702,10 @@ def _evaluate_core(
             }
 
     # --- Schema 2: Union-oracle fields_filled for optional fields & list-mode relative yield ---
+    # --- Schema 3: Per-field resolvable F_i (missing/type/nonzero e_i + 1.5x filler phi_i) ---
     opt_mask = sum(1 << j for j in opt_indices)
     for s in cfg.scrapers:
+        st = states[s.name]
         sm = scrapers_out[s.name]
         fout = sm["fields"]
         ff_num = sum(fout[f]["numerator"] for f in field_names)
@@ -2446,10 +2716,10 @@ def _evaluate_core(
                 ff_den += sum((oracle_ri[ri] & opt_mask).bit_count() for ri in res_ri)
             elif has_key:
                 if oracle_mid_arr is not None:
-                    m_arr = states[s.name].match_arr
+                    m_arr = st.match_arr
                     ff_den += sum((oracle_mid_arr[sl] & opt_mask).bit_count() for sl in range(n_slots) if m_arr[sl] >= 0)
                 else:
-                    mids_s = states[s.name].match_idx
+                    mids_s = st.match_idx
                     ff_den += sum((oracle_mid.get(mid_k, 0) & opt_mask).bit_count() for mid_k in mids_s)
             else:
                 gcounts = good_ri_counts_by_scraper[s.name]
@@ -2461,7 +2731,126 @@ def _evaluate_core(
             y_den = sum(best_good_per_ri.get(ri, cnt) for ri, cnt in gcounts.items())
             sm["yield"] = _ratio(y_num, y_den)
 
-    del oracle_ri, oracle_mid, oracle_mid_arr, resolved_ri_by_scraper, good_ri_counts_by_scraper, best_good_per_ri
+        if use_f3:
+            supp_cnt = [0] * n_fields
+            val_cnt = [0] * n_fields
+            fill_cnt = [0] * n_fields
+            m_arr_f = st.mask_arr
+            fm_arr = st.filler_mask_arr
+            nm_arr = st.nm_fail_mask_arr
+            if detail:
+                ch_arr = st.chosen_arr
+                if ch_arr is not None:
+                    for ri_flat, ci_idx in enumerate(ch_arr):
+                        if ci_idx < 0:
+                            continue
+                        om = oracle_ri[ri_flat]
+                        vm = m_arr_f[ci_idx]
+                        flm = fm_arr[ci_idx]
+                        nmm = nm_arr[ci_idx]
+                        res_m = req_mask | om | nmm
+                        for j in field_range:
+                            bit = 1 << j
+                            if res_m & bit:
+                                supp_cnt[j] += 1
+                                if vm & bit:
+                                    val_cnt[j] += 1
+                                elif flm & bit:
+                                    fill_cnt[j] += 1
+                elif st.chosen_map is not None:
+                    for ri_packed, ci_idx in st.chosen_map.items():
+                        rep_k = ri_packed >> 32
+                        inp_k = ri_packed & 0xFFFFFFFF
+                        om = oracle_ri[rep_k * n_inputs + inp_k] if (0 <= rep_k < repeats and 0 <= inp_k < n_inputs) else 0
+                        vm = m_arr_f[ci_idx]
+                        flm = fm_arr[ci_idx]
+                        nmm = nm_arr[ci_idx]
+                        res_m = req_mask | om | nmm
+                        for j in field_range:
+                            bit = 1 << j
+                            if res_m & bit:
+                                supp_cnt[j] += 1
+                                if vm & bit:
+                                    val_cnt[j] += 1
+                                elif flm & bit:
+                                    fill_cnt[j] += 1
+            else:
+                g_arr_f = st.good_arr
+                rep_arr_f = st.rep_arr
+                key_arr_f = st.key_arr
+                inp_arr_f = st.inp_arr
+                for ci_idx in range(st.row_count):
+                    if not g_arr_f[ci_idx]:
+                        continue
+                    rep_k = rep_arr_f[ci_idx]
+                    if has_key:
+                        kid = key_arr_f[ci_idx]
+                        if oracle_mid_arr is not None:
+                            om = oracle_mid_arr[rep_k * n_things + kid]
+                        else:
+                            om = oracle_mid.get((rep_k << 32) | kid, 0)
+                    else:
+                        inp_k = inp_arr_f[ci_idx]
+                        om = oracle_ri[rep_k * n_inputs + inp_k] if (0 <= rep_k < repeats and 0 <= inp_k < n_inputs) else 0
+                    vm = m_arr_f[ci_idx]
+                    flm = fm_arr[ci_idx]
+                    nmm = nm_arr[ci_idx]
+                    res_m = req_mask | om | nmm
+                    for j in field_range:
+                        bit = 1 << j
+                        if res_m & bit:
+                            supp_cnt[j] += 1
+                            if vm & bit:
+                                val_cnt[j] += 1
+                            elif flm & bit:
+                                fill_cnt[j] += 1
+            f3_map = {}
+            for j, fname in enumerate(field_names):
+                sup = supp_cnt[j]
+                if sup > 0:
+                    vn = val_cnt[j]
+                    fn_cnt = fill_cnt[j]
+                    oth = sup - vn - fn_cnt
+                    e_i = oth / sup
+                    phi_i = fn_cnt / sup
+                    f_i = max(0.0, 1.0 - e_i - 1.5 * phi_i)
+                else:
+                    vn = fn_cnt = oth = 0
+                    e_i = phi_i = 0.0
+                    f_i = 1.0
+                f3_map[fname] = {
+                    "support": sup,
+                    "valid": vn,
+                    "filler": fn_cnt,
+                    "other": oth,
+                    "e": e_i,
+                    "phi": phi_i,
+                    "F": f_i,
+                    "required": field_specs[j].required,
+                }
+            sm["fields_f3"] = f3_map
+            # Page mode: map falseok page confidences onto fake rows when available
+            if is_page_mode and s.name in fake_inp_counts_by_scraper and isinstance(sm.get("page"), dict):
+                pages_list = sm["page"].get("per_input") or []
+                by_conf = {"high": 0, "medium": 0, "low": 0, "unclassified": 0}
+                for inp_k, cnt in fake_inp_counts_by_scraper[s.name].items():
+                    p_entry = pages_list[inp_k] if 0 <= inp_k < len(pages_list) else None
+                    conf = p_entry.get("confidence") if isinstance(p_entry, dict) else None
+                    if conf in ("high", "medium", "low"):
+                        by_conf[conf] += cnt
+                    else:
+                        by_conf["unclassified"] += cnt
+                if any(by_conf[k] for k in ("high", "medium", "low")):
+                    sm["fake_rows"]["by_confidence"] = by_conf
+            # Free Formula 3 temporary arrays now
+            st.rep_arr = array("H")
+            st.mask_arr = array("Q")
+            st.filler_mask_arr = array("Q")
+            st.nm_fail_mask_arr = array("Q")
+            st.chosen_arr = None
+            st.chosen_map = None
+
+    del oracle_ri, oracle_mid, oracle_mid_arr, resolved_ri_by_scraper, good_ri_counts_by_scraper, best_good_per_ri, fake_inp_counts_by_scraper
 
     # --- Grade ---
     planned = len(plan_runs(cfg))
@@ -2473,8 +2862,32 @@ def _evaluate_core(
     for s in cfg.scrapers:
         sm = scrapers_out[s.name]
         sm["grade"] = grade(
-            sm, sm["stability"], inputs=n_inputs, repeats=repeats, complete=complete, falseok=falseok_id
+            sm,
+            sm["stability"],
+            inputs=n_live if use_f3 else n_inputs,
+            repeats=repeats,
+            complete=complete,
+            falseok=falseok_id,
+            formula=formula,
+            speed_class=cfg.bench.speed_class,
         )
+    if use_f3 and len(cfg.scrapers) == 1 and n_inputs and n_gone / n_inputs > SOLO_GONE_MAX:
+        # Alone, a scraper is the only witness that an input is gone: it could hide its misses as "deleted".
+        g = scrapers_out[cfg.scrapers[0].name]["grade"]
+        if g.get("letter") and ORDER.index(g["letter"]) < ORDER.index("C"):
+            g["letter"] = "C"
+        if g.get("letter"):
+            g["caps"].append(f"one scraper alone marked {n_gone / n_inputs:.0%} of inputs gone (over {SOLO_GONE_MAX:.0%}), nobody to confirm: at most C")
+    if use_f3:
+        attach_peer_speed(scrapers_out)
+        for s in cfg.scrapers:
+            sm = scrapers_out[s.name]
+            sm.pop("integrity", None)
+            sm.pop("fields_f3", None)
+            sm.pop("required_min_linked", None)
+            sm.pop("throttled_429_rate", None)
+            if isinstance(sm.get("stability"), dict):
+                sm["stability"].pop("same_rows_between_repeats_ok", None)
 
     # --- Disagreement ---
     def _mid_sort_key(mid_int: int) -> str:
@@ -2796,6 +3209,11 @@ def _evaluate_core(
         "complete": complete,
         "runs_planned": planned,
     }
+    if use_f3:
+        out["inputs_gone"] = {
+            "count": n_gone,
+            "share": round(n_gone / n_inputs, 6) if n_inputs else 0.0,
+        }
     if paired_ab:
         out["paired_ab"] = paired_ab
     if drift_out:

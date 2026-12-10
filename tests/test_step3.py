@@ -134,7 +134,7 @@ FALSEOK = {"version": "0.7.0", "rules_fingerprint": "sha256:x"}
 
 class Grade(unittest.TestCase):
     def g(self, cov, good, filled, stab=1.0, req=1.0, **kw):
-        args = dict(inputs=50, repeats=2, complete=True, falseok=FALSEOK)
+        args = dict(inputs=50, repeats=2, complete=True, falseok=FALSEOK, formula=2)  # pinned to formula 2 (checks formula-2 numbers)
         args.update(kw)
         return grade(measures(cov, good, filled, req), {"value": stab}, **args)
 

@@ -12,6 +12,7 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | `[bench]` | yes | the test |
 | `[fields]` | yes | the fields you measure, at least one |
 | `[[scraper]]` | yes | one block per scraper |
+| `[grade]` | no | grading options (`formula = 3` default, or `formula = 2` for legacy 2.x grades) |
 
 ## `[bench]`
 
@@ -33,6 +34,14 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | `breaker_min_pages` | `20` | it judges nothing before this many inputs |
 | `breaker_fail_rate` | `0.40` | it trips when more than this share of the window was 429, 503 or a block page |
 | `breaker_consecutive_429` | `10` | it also trips after this many 429 answers in a row |
+| `speed_class` | `"none"` | `"api"`, `"http"`, `"browser"`, `"search"`, or `"none"`. Sets the logarithmic throughput bands for the `SPD[class]` sub-grade (`"none"` emits raw inputs/min and peer slowdown only) |
+| `gone_when` | `[]` | list of `{ field = "...", equals = ... }` tables (OR). An input matching any rule where no scraper got a good row is marked gone and excluded from coverage and `r_req_fail` (page mode also treats HTTP 404/410 as gone) |
+
+## `[grade]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `formula` | `3` | `3` (multiplicative Formula 3, default in 3.0) or `2` (legacy Formula 2, unchanged byte-for-byte). Can also be overridden on the CLI with `--formula 2` |
 
 ### The rate-limit breaker
 
@@ -52,6 +61,7 @@ One line per field: `title = { type = "text", required = true }`.
 | `type` | `text` | `text`, `document`, `number`, `money`, `url`, `date`, `bool`, `enum`, `regex`. `document` is a whole page (page mode): valid like `text`, and two documents are equal when their 5-word shingles overlap 85% or more |
 | `required` | `false` | a row is good only when every required field passes its type |
 | `volatile` | `false` | the value may change between repeats for real (prices, ratings); left out of value stability |
+| `nonzero` | `false` | for `number` and `money`: treat `0` / `0.0` as invalid (`"nonzero"` failure) for this field only; by default `0` is a valid price/number |
 | `min`, `max` | none | bounds for `number` and `money` |
 | `values` | none | the allowed values, for `enum` (required there) |
 | `pattern` | none | a regular expression, for `regex` (required there) |
@@ -165,11 +175,11 @@ What each page measure means: [measures.md, "Page mode"](measures.md#page-mode).
 
 | Command | What |
 |---|---|
-| `scrapeoff run CONFIG [--out DIR] [--max-cost USD] [--resume]` | run the test. `--out` defaults to `scrapeoff-report`, `--max-cost` to 5 (0 to 1000, enforced on Apify runs) |
-| `scrapeoff report CONFIG DIR` | rebuild the report from the saved rows, with today's rules and this config |
-| `scrapeoff check REPORT [options]` | the CI gate, below |
+| `scrapeoff run CONFIG [--out DIR] [--max-cost USD] [--resume] [--formula 2\|3]` | run the test. `--out` defaults to `scrapeoff-report`, `--max-cost` to 5 (0 to 1000, enforced on Apify runs), `--formula` overrides `[grade] formula` |
+| `scrapeoff report CONFIG DIR [--formula 2\|3]` | rebuild the report from the saved rows, with today's rules and this config |
+| `scrapeoff check REPORT [options]` | the CI gate, below (refuses `--baseline` with a different grading formula, exit 2) |
 | `scrapeoff diff REPORT_A REPORT_B [--json]` | what changed between two reports, per scraper: grade, score, coverage, p95 latency, and a paired test that says whether the coverage change is more than noise |
-| `scrapeoff verify REPORT [--rows FILE] [--offline]` | recompute everything from the rows and check the fingerprints |
+| `scrapeoff verify REPORT [--rows FILE] [--offline] [--formula 2\|3]` | recompute everything from the rows (using the formula stored in the report by default) and check the fingerprints |
 | `scrapeoff optimize REPORT [--out FILE] [--cost NAME=USD] [--rows FILE] [--json]` | simulate fallback chains, below |
 | `scrapeoff badge REPORT [--endpoint] [--out DIR] [--scraper NAME]` | write the badges again |
 | `scrapeoff init --from SAMPLE [--out FILE] [--force]` | a starting config from one scraper's output |

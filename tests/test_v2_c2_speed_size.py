@@ -72,7 +72,7 @@ class C2Schema2SmallReport(unittest.TestCase):
             self.assertTrue(inp_path.exists(), "inputs.jsonl.gz was not written")
 
             rep = json.loads(rep_path.read_text(encoding="utf-8"))
-            self.assertEqual(rep["schema"], 2)
+            self.assertEqual(rep["schema"], 3)  # Schema 3 in scrapeoff 3.0.0 (additive over Schema 2)
             # Top-level inputs omits `values` and references inputs.jsonl.gz + sha256
             self.assertEqual(rep["inputs"]["count"], 250)
             self.assertNotIn("values", rep["inputs"])

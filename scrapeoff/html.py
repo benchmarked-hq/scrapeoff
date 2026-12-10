@@ -91,12 +91,82 @@ def input_value(rep: dict, index, inputs_view=None) -> str:
     return f"#{index}" if index is not None else "–"
 
 
+def format_grade_letter(g: dict) -> str | None:
+    letter = _d(g).get("letter")
+    if not letter:
+        return None
+    return f"{letter}?" if _d(g).get("provisional") else str(letter)
+
+
+def format_grade_band(g: dict) -> str:
+    gb = _d(_d(g).get("grade_band"))
+    lo, hi = gb.get("low"), gb.get("high")
+    if lo and hi:
+        return f"{lo}–{hi}"
+    return ""
+
+
+def _fmt_ipm(v) -> str:
+    if not _num(v):
+        return "–"
+    fv = float(v)
+    if fv >= 1000:
+        return f"{fv / 1000:.1f}k/m"
+    return f"{fv:.1f}/m"
+
+
+def format_axes_text(axes: dict, *, ipm=None) -> str:
+    """Compact single-line summary of the 6 Formula 3 sub-grades for Markdown and CLI."""
+    axes = _d(axes)
+    if not axes:
+        return ""
+    left: list[str] = []
+    for key, label in (("cov", "COV"), ("int", "INT"), ("fld", "FLD"), ("stb", "STB")):
+        ax = _d(axes.get(key))
+        ltr = ax.get("letter")
+        sc = ax.get("score")
+        if ltr and _num(sc):
+            left.append(f"{label}:{ltr} {round(float(sc))}")
+        elif ltr:
+            left.append(f"{label}:{ltr}")
+    right: list[str] = []
+    spd = _d(axes.get("spd"))
+    if spd:
+        scls = spd.get("speed_class") or "none"
+        sltr = spd.get("letter")
+        ssc = spd.get("score")
+        raw_ipm = ipm if _num(ipm) else spd.get("inputs_per_min")
+        note = spd.get("note")
+        lbl = f"SPD[{scls}]" if scls != "none" else "SPD"
+        if sltr and _num(ssc):
+            bits = f"{lbl}:{sltr} {round(float(ssc))}"
+            extra = [x for x in (_fmt_ipm(raw_ipm) if _num(raw_ipm) else None, note) if x]
+            if extra:
+                bits += f" ({', '.join(extra)})"
+        else:
+            extra = [x for x in (_fmt_ipm(raw_ipm) if _num(raw_ipm) else None, note) if x]
+            bits = f"{lbl}:—" + (f" ({', '.join(extra)})" if extra else "")
+        right.append(bits)
+    cst = _d(axes.get("cst"))
+    if cst:
+        disp = cst.get("display") or cst.get("letter") or "?"
+        right.append(f"CST:{disp}")
+    if left and right:
+        return " ".join(left) + " | " + " ".join(right)
+    return " ".join(left + right)
+
+
 def summary_cells(rep: dict, name: str) -> list[str]:
     """Plain-text cells of one summary row (not escaped), shared with report.md."""
     s = _d(_d(rep.get("scrapers")).get(name))
     g = _d(s.get("grade"))
-    if g.get("letter"):
-        grade = f"{g['letter']} ({g['score']})" if _num(g.get("score")) else str(g["letter"])
+    disp_letter = format_grade_letter(g)
+    if disp_letter:
+        band = format_grade_band(g)
+        if _num(g.get("score")):
+            grade = f"{disp_letter} ({g['score']}, {band})" if band else f"{disp_letter} ({g['score']})"
+        else:
+            grade = disp_letter
     else:
         grade = "ungraded" + (f": {g['reason'].removeprefix('ungraded: ')}" if isinstance(g.get("reason"), str) else "")
     cost = _d(s.get("cost"))
@@ -158,7 +228,13 @@ h3{font-size:.95rem;margin:0 0 .5rem;line-height:1.3}
 .gr{display:flex;gap:1rem;align-items:center;margin:.8rem 0 1rem}
 .tile{flex:none;width:4.6rem;height:5.6rem;border-radius:10px;background:linear-gradient(#22262D 0 49%%,#0E1013 49%% 51%%,#1C2026 51%%);
 box-shadow:inset 0 0 0 1px #2A2F36;display:grid;place-items:center;font:700 3.2rem/1 %(mono)s;color:%(off)s}
+.tile.prov{font-size:2.4rem}
 .sc{min-width:0}.sc b{display:block;font:700 1.9rem/1 %(mono)s}.sc span,.why{font-size:.82rem;color:var(--mu)}
+.axes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.3rem;margin:.2rem 0 .9rem}
+.ax{background:#22262D;border:1px solid #2A2F36;border-radius:7px;padding:.3rem .2rem;text-align:center;min-width:0}
+.ax small{display:block;font:600 .62rem/1.1 %(mono)s;color:#A3A8B0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ax b{display:block;font:700 .95rem/1.25 %(mono)s;color:#FAFAF7}
+.ax em{display:block;font:400 .62rem/1.1 %(mono)s;font-style:normal;color:#A3A8B0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .m{margin:.6rem 0}
 .ml{display:flex;justify-content:space-between;gap:.5rem;font-size:.82rem;color:var(--mu)}
 .ml b{color:var(--fg);font:600 .82rem %(mono)s;white-space:nowrap}
@@ -272,6 +348,14 @@ def _header(rep: dict) -> str:
             why.append("not every planned run ran")
         out.append(f'<p class="warn" role="alert">Incomplete test: {e("; ".join(why))}. '
                    "The numbers below cover only what ran.</p>")
+    gone = _d(inp.get("gone"))
+    gone_cnt = gone.get("count")
+    gone_share = gone.get("share")
+    if _num(gone_share) and float(gone_share) > 0.20:
+        out.append(
+            f'<p class="warn" role="alert">High gone-input share: {e(gone_cnt)} of {e(inp.get("count"))} '
+            f'inputs ({float(gone_share) * 100:.1f}%) were marked gone and excluded from coverage.</p>'
+        )
     spent = (f"spent {usd(m.get('spent_usd'))}" + (f" of {usd(m.get('budget_usd'))} budget" if _num(m.get("budget_usd")) else "")
              if m.get("spent_usd") is not None else None)
     def _when(x):   # "2026-12-09T17:09:37.29+00:00" -> "9 Dec 2026 17:09"; anything else shown as given
@@ -282,9 +366,11 @@ def _header(rep: dict) -> str:
         return f"{int(mt.group(3))} {mon} {mt.group(1)} {mt.group(4)}"
     t0, t1 = rep.get("started_at"), rep.get("finished_at")
     dates = (_when(t0) + (" – " + (_when(t1)[-5:] if str(t0)[:10] == str(t1)[:10] else _when(t1)) if t1 else "") + " UTC") if t0 else ""
+    gone_bit = (f"{gone_cnt} gone ({float(gone_share) * 100:.1f}%)" if (_num(gone_cnt) and gone_cnt > 0 and _num(gone_share)) else None)
     bits = [f"{b['mode']} mode" if b.get("mode") else None,
             f"key {b['key']}" if b.get("key") else None,
             f"{inp['count']} inputs" if inp.get("count") is not None else None,
+            gone_bit,
             f"{b['repeats']} repeats" if b.get("repeats") is not None else None,
             f"{rep['runs_planned']} runs" if rep.get("runs_planned") is not None else None,
             dates or None, spent]
@@ -292,20 +378,69 @@ def _header(rep: dict) -> str:
     return "\n".join(out)
 
 
+def _axes_strip(axes: dict, *, ipm=None) -> str:
+    axes = _d(axes)
+    if not axes:
+        return ""
+    tiles: list[str] = []
+    for key, label in (("cov", "COV"), ("int", "INT"), ("fld", "FLD"), ("stb", "STB")):
+        ax = _d(axes.get(key))
+        ltr = ax.get("letter")
+        sc = ax.get("score")
+        col = on_dark(COLORS[ltr]) if ltr in COLORS and ltr is not None else TILE_OFF_FG
+        sub = f"{round(float(sc))}" if _num(sc) else "–"
+        tiles.append(f'<div class="ax"><small>{e(label)}</small><b style="color:{col}">{e(ltr or "—")}</b><em>{e(sub)}</em></div>')
+    spd = _d(axes.get("spd"))
+    scls = spd.get("speed_class") or "none"
+    slbl = f"SPD[{scls}]" if scls != "none" else "SPD"
+    sltr = spd.get("letter")
+    ssc = spd.get("score")
+    raw_ipm = ipm if _num(ipm) else spd.get("inputs_per_min")
+    scol = on_dark(COLORS[sltr]) if sltr in COLORS and sltr is not None else TILE_OFF_FG
+    if sltr and _num(ssc):
+        ssub = f"{round(float(ssc))}"
+    elif _num(raw_ipm):
+        ssub = _fmt_ipm(raw_ipm)
+    else:
+        ssub = "–"
+    tiles.append(f'<div class="ax"><small>{e(slbl)}</small><b style="color:{scol}">{e(sltr or "—")}</b><em>{e(ssub)}</em></div>')
+    cst = _d(axes.get("cst"))
+    cltr = cst.get("letter")
+    cdisp = cst.get("display") or cltr or "?"
+    ccol = on_dark(COLORS[cltr]) if cltr in COLORS and cltr is not None else TILE_OFF_FG
+    csub = fmt_usd(cst["usd_per_1k_good_rows"]) if _num(cst.get("usd_per_1k_good_rows")) else "–"
+    tiles.append(f'<div class="ax"><small>CST</small><b style="color:{ccol}">{e(cdisp)}</b><em>{e(csub)}</em></div>')
+    return '<div class="axes" aria-label="dimension sub-grades">' + "".join(tiles) + "</div>"
+
+
 def _card(rep: dict, n: str) -> str:
-    """One scraper card: grade tile, score, the five measure bars, cost line and speed."""
+    """One scraper card: grade tile, score, 6-axis strip (formula 3), measure bars, cost line and speed."""
     s = _d(_d(rep.get("scrapers")).get(n))
     g = _d(s.get("grade"))
     letter = g.get("letter")
+    disp_letter = format_grade_letter(g)
+    provisional = bool(g.get("provisional"))
     cells = summary_cells(rep, n)
     if letter in COLORS and letter is not None:
-        tile = f'<div class="tile" role="img" aria-label="grade {e(letter)}"><span style="color:{on_dark(COLORS[letter])}">{e(letter)}</span></div>'
-        side = (f'<div class="sc"><b>{e(g.get("score"))}</b><span>score</span></div>' if _num(g.get("score"))
+        aria = f"grade {letter} (provisional)" if provisional else f"grade {letter}"
+        tcls = "tile prov" if provisional else "tile"
+        tile = f'<div class="{tcls}" role="img" aria-label="{e(aria)}"><span style="color:{on_dark(COLORS[letter])}">{e(disp_letter)}</span></div>'
+        band = format_grade_band(g)
+        gb = _d(g.get("grade_band"))
+        meta_bits = ["score"]
+        if band:
+            n_b = gb.get("n")
+            meta_bits.append(f"CI {band}" + (f" (n={n_b})" if _num(n_b) else ""))
+        if provisional:
+            meta_bits.append("provisional")
+        side = (f'<div class="sc"><b>{e(g.get("score"))}</b><span>{e(" · ".join(meta_bits))}</span></div>' if _num(g.get("score"))
                 else '<div class="sc"><span>no score</span></div>')
     else:
         tile = f'<div class="tile" role="img" aria-label="ungraded"><span>{e(letter) if letter else "—"}</span></div>'
         reason = g.get("reason") if isinstance(g.get("reason"), str) else "ungraded"
         side = f'<div class="sc why">{e(reason)}</div>'
+    axes_html = _axes_strip(g.get("axes"), ipm=_d(s.get("speed")).get("inputs_per_min"))
+    spd_note = _d(_d(g.get("axes")).get("spd")).get("note")
     fake_n = _d(s.get("rows")).get("fake")
     fk = _d(s.get("fake_rows"))
     bars = "".join([
@@ -317,9 +452,15 @@ def _card(rep: dict, n: str) -> str:
     price, _sep, rest = cells[7].partition(" / ")
     cost = (f"<b>{e(price)}</b><p>{e('per ' + rest)}</p>" if rest else f"<b>{e(price)}</b>")
     label = f"<small>{e(cells[9])}</small>" if cells[9] != "–" else ""
-    ipm = f"<p>{e(cells[8])} inputs/min</p>" if cells[8] != "–" else ""
-    return (f'<article class="card"><h3>{e(n)}{label}</h3><div class="gr">{tile}{side}</div>{bars}'
-            f'<div class="cost">{cost}{ipm}</div></article>')
+    ipm_txt = f"{cells[8]} inputs/min" + (f" ({spd_note})" if isinstance(spd_note, str) and spd_note else "")
+    ipm = f"<p>{e(ipm_txt)}</p>" if cells[8] != "–" else ""
+    sg = _d(s.get("inputs_gone"))
+    gone_p = (f"<p>gone inputs: {e(sg.get('count'))} matched, {e(sg.get('excluded'))} excluded</p>"
+              if (_num(sg.get("excluded")) and sg["excluded"] > 0) else "")
+    caps = _l(g.get("caps"))
+    caps_p = f'<p class="note">caps: {e("; ".join(str(c) for c in caps))}</p>' if caps else ""
+    return (f'<article class="card"><h3>{e(n)}{label}</h3><div class="gr">{tile}{side}</div>{axes_html}{bars}'
+            f'<div class="cost">{cost}{ipm}{gone_p}{caps_p}</div></article>')
 
 
 def _cards(rep: dict, names: list[str]) -> str:
@@ -405,7 +546,7 @@ def _unresolved(rep: dict, names: list[str], inputs_view=None) -> str:
         if hasattr(raw_in, "unresolved_summary"):
             bad_n, bad_top = raw_in.unresolved_summary(UNRESOLVED_CAP)
         elif raw_in is not None:
-            bad = [i for i in _l(raw_in) if isinstance(i, dict) and i.get("state") != "resolved"]
+            bad = [i for i in _l(raw_in) if isinstance(i, dict) and i.get("state") not in ("resolved", "gone")]
             bad_n, bad_top = len(bad), bad[:UNRESOLVED_CAP]
         elif inputs_view is not None and n in inputs_view.unresolved:
             bad_n, bad_top = inputs_view.unresolved[n]

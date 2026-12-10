@@ -13,7 +13,11 @@ from .util import sha256_of
 CONFIG_VERSION = 1
 FIELD_TYPES = {"text", "document", "number", "money", "url", "date", "bool", "enum", "regex"}
 MODES = {"detail", "list", "page"}
+SPEED_CLASSES = {"api", "http", "browser", "search", "none"}
+SUPPORTED_FORMULAS = (2, 3)
+DEFAULT_FORMULA = 3
 MIN_GRADED_INPUTS = 20
+MIN_VERIFIED_INPUTS = 100
 MIN_GRADED_REPEATS = 2
 LINES_MAX_BYTES = 65_536
 
@@ -35,6 +39,7 @@ class FieldSpec:
     type: str = "text"
     required: bool = False
     volatile: bool = False
+    nonzero: bool = False
     min: float | None = None
     max: float | None = None
     values: list[str] | None = None
@@ -97,6 +102,13 @@ class BenchSpec:
     breaker_min_pages: int = 20
     breaker_fail_rate: float = 0.40
     breaker_consecutive_429: int = 10
+    speed_class: str = "none"
+    gone_when: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class GradeSpec:
+    formula: int = DEFAULT_FORMULA
 
 
 @dataclass
@@ -108,6 +120,7 @@ class Config:
     inputs: list[Input]
     raw: dict
     warnings: list[str] = field(default_factory=list)
+    grade: GradeSpec = field(default_factory=GradeSpec)
 
     @property
     def fingerprint(self) -> str:
@@ -212,12 +225,13 @@ def _field(name: str, spec: Any) -> FieldSpec:
     where = f"[fields] {name}"
     if not isinstance(spec, dict):
         raise ConfigError(f"{where}: must be a table like {{ type = \"text\" }}")
-    _no_unknown(spec, {"type", "required", "volatile", "min", "max", "values", "pattern"}, where)
+    _no_unknown(spec, {"type", "required", "volatile", "nonzero", "min", "max", "values", "pattern"}, where)
     f = FieldSpec(
         name=name,
         type=_opt(spec, "type", where, str, "text"),
         required=_opt(spec, "required", where, bool, False),
         volatile=_opt(spec, "volatile", where, bool, False),
+        nonzero=_opt(spec, "nonzero", where, bool, False),
         min=_opt(spec, "min", where, float),
         max=_opt(spec, "max", where, float),
         values=_opt(spec, "values", where, list),
@@ -414,11 +428,46 @@ def load(path: str | Path) -> Config:
     return from_raw(raw, path)
 
 
+def _gone_when(raw_rules: Any) -> list[dict[str, Any]]:
+    if raw_rules is None:
+        return []
+    if not isinstance(raw_rules, list):
+        raise ConfigError("[bench] gone_when must be a list of { field = \"...\", equals = ... } tables")
+    out: list[dict[str, Any]] = []
+    for idx, rule in enumerate(raw_rules):
+        where = f"[bench] gone_when[{idx}]"
+        if not isinstance(rule, dict):
+            raise ConfigError(f"{where}: must be a table with `field` and `equals`")
+        _no_unknown(rule, {"field", "equals"}, where)
+        fld = _need(rule, "field", where, str).strip()
+        if not fld:
+            raise ConfigError(f"{where}: `field` must be a non-empty string")
+        if "equals" not in rule:
+            raise ConfigError(f"{where}: missing `equals`")
+        eq = rule["equals"]
+        if not isinstance(eq, (bool, int, float, str)):
+            raise ConfigError(f"{where}: `equals` must be a bool, number, or string")
+        out.append({"field": fld, "equals": eq})
+    return out
+
+
+def _grade(raw_grade: Any) -> GradeSpec:
+    if raw_grade is None:
+        return GradeSpec()
+    if not isinstance(raw_grade, dict):
+        raise ConfigError("[grade]: must be a table")
+    _no_unknown(raw_grade, {"formula"}, "[grade]")
+    formula = _opt(raw_grade, "formula", "[grade]", int, DEFAULT_FORMULA)
+    if formula not in SUPPORTED_FORMULAS:
+        raise ConfigError(f"[grade] formula must be 2 or 3, not `{formula}`")
+    return GradeSpec(formula=formula)
+
+
 def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config:
     """Build a Config from parsed TOML. `inputs` given (e.g. from a report): the inputs file is not read."""
     if not isinstance(raw, dict):
         raise ConfigError("config: not a table")
-    _no_unknown(raw, {"config_version", "bench", "fields", "scraper"}, path.name)
+    _no_unknown(raw, {"config_version", "bench", "fields", "scraper", "grade"}, path.name)
     ver = _need(raw, "config_version", path.name, int)
     if ver != CONFIG_VERSION:
         raise ConfigError(f"config_version {ver} is not supported by this scrapeoff (it reads {CONFIG_VERSION})")
@@ -426,9 +475,13 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
     _no_unknown(
         b,
         {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel",
-         "sla_s", "shuffle", "seed", "breaker_window", "breaker_min_pages", "breaker_fail_rate", "breaker_consecutive_429"},
+         "sla_s", "shuffle", "seed", "breaker_window", "breaker_min_pages", "breaker_fail_rate",
+         "breaker_consecutive_429", "speed_class", "gone_when"},
         "[bench]",
     )
+    speed_class = _opt(b, "speed_class", "[bench]", str, "none")
+    if speed_class not in SPEED_CLASSES:
+        raise ConfigError(f"[bench] speed_class must be one of {', '.join(sorted(SPEED_CLASSES))}, not `{speed_class}`")
     bench = BenchSpec(
         name=_need(b, "name", "[bench]", str),
         inputs=_need(b, "inputs", "[bench]", str),
@@ -446,6 +499,8 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         breaker_min_pages=_opt(b, "breaker_min_pages", "[bench]", int, 20),
         breaker_fail_rate=_opt(b, "breaker_fail_rate", "[bench]", float, 0.40),
         breaker_consecutive_429=_opt(b, "breaker_consecutive_429", "[bench]", int, 10),
+        speed_class=speed_class,
+        gone_when=_gone_when(b.get("gone_when")),
     )
     if bench.mode not in MODES:
         raise ConfigError(f"[bench] mode must be `detail`, `list`, or `page`, not `{bench.mode}`")
@@ -475,9 +530,10 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         for k in s.map:
             if k not in fields:
                 raise ConfigError(f"scraper \"{s.name}\": map.{k} is not a declared field")
+    grade_spec = _grade(raw.get("grade"))
     if inputs is None:
         inputs = read_inputs((path.parent / bench.inputs).resolve())
-    cfg = Config(path=path, bench=bench, fields=fields, scrapers=scrapers, inputs=inputs, raw=raw)
+    cfg = Config(path=path, bench=bench, fields=fields, scrapers=scrapers, inputs=inputs, raw=raw, grade=grade_spec)
     if bench.repeats < MIN_GRADED_REPEATS:
         cfg.warnings.append(f"repeats = {bench.repeats}: no grade (needs {MIN_GRADED_REPEATS})")
     if len(inputs) < MIN_GRADED_INPUTS:

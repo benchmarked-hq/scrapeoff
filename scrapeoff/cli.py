@@ -64,6 +64,8 @@ def cmd_run(a) -> int:
     except ConfigError as e:
         _say(f"scrapeoff: {e}")
         return 2
+    if getattr(a, "formula", None) is not None:
+        cfg.grade.formula = a.formula
     for w in cfg.warnings:
         _say(f"warning: {w}")
     apify = None
@@ -260,12 +262,18 @@ def _load_cfg(path):
 
 
 def _summary(rep: dict) -> str:
+    from .html import format_axes_text, format_grade_band, format_grade_letter
     lines = []
     for n, s in rep["scrapers"].items():
         g = s["grade"]
         c = s["cost"]
         cost = f"{c['usd']} $ ({c['basis']})" if c.get("usd") is not None else "no cost"
-        lines.append(f"{n}: {g['letter'] or 'ungraded'} (score {g['score']}), coverage {s['coverage']['value']}, {cost}"
+        disp = format_grade_letter(g) or "ungraded"
+        band = format_grade_band(g)
+        score_txt = f"score {g['score']}, CI {band}" if (g.get("letter") and band) else f"score {g['score']}"
+        axes_txt = format_axes_text(g.get("axes"), ipm=(s.get("speed") or {}).get("inputs_per_min"))
+        ax_part = f" [{axes_txt}]" if axes_txt else ""
+        lines.append(f"{n}: {disp} ({score_txt}){ax_part}, coverage {s['coverage']['value']}, {cost}"
                      + ("" if g["letter"] else f"; {g['reason']}"))
     return "\n".join(lines)
 
@@ -275,6 +283,8 @@ def cmd_measure(a) -> int:
     cfg = _load_cfg(a.config)
     if cfg is None:
         return 2
+    if getattr(a, "formula", None) is not None:
+        cfg.grade.formula = a.formula
     out = Path(a.out)
     doc = read_doc(out)
     m, _ = evaluate_stream(cfg, doc, out / ROWS_FILE)
@@ -289,6 +299,8 @@ def cmd_report(a) -> int:
     cfg = _load_cfg(a.config)
     if cfg is None:
         return 2
+    if getattr(a, "formula", None) is not None:
+        cfg.grade.formula = a.formula
     out = Path(a.out)
     doc = read_doc(out)
     m, meta = evaluate_stream(
@@ -321,7 +333,7 @@ def _read_report(path: str) -> dict | None:
 
 
 def cmd_check(a) -> int:
-    from .check import check
+    from .check import FormulaMismatchError, check
     rep_path = Path(a.report)
     rep = _read_report(a.report)
     if rep is None:
@@ -337,14 +349,18 @@ def cmd_check(a) -> int:
             base_dir = bp.parent
         else:
             print(f"note: baseline {a.baseline} not found: first run, nothing to compare", file=sys.stderr)
-    problems = check(
-        rep, a.min_grade, base, a.scraper or None, a.max_drop, a.allow_ungraded,
-        significant=bool(getattr(a, "significant", False)),
-        max_p95_s=getattr(a, "max_p95_s", None),
-        max_cost_per_1k=getattr(a, "max_cost_per_1k", None),
-        report_dir=rep_path.parent,
-        baseline_dir=base_dir,
-    )
+    try:
+        problems = check(
+            rep, a.min_grade, base, a.scraper or None, a.max_drop, a.allow_ungraded,
+            significant=bool(getattr(a, "significant", False)),
+            max_p95_s=getattr(a, "max_p95_s", None),
+            max_cost_per_1k=getattr(a, "max_cost_per_1k", None),
+            report_dir=rep_path.parent,
+            baseline_dir=base_dir,
+        )
+    except FormulaMismatchError as e:
+        _say(f"scrapeoff check: {e}")
+        return 2
     for p in problems:
         print(f"FAIL {p}")
     if not problems:
@@ -389,7 +405,12 @@ def cmd_diff(a) -> int:
 def cmd_verify(a) -> int:
     from .verify import verify
     try:
-        ch = verify(Path(a.report), Path(a.rows) if a.rows else None, online=not a.offline)
+        ch = verify(
+            Path(a.report),
+            Path(a.rows) if a.rows else None,
+            online=not a.offline,
+            formula=getattr(a, "formula", None),
+        )
     except (OSError, ValueError) as e:
         print(f"scrapeoff: cannot read {a.report}: {e}", file=sys.stderr)
         return 2
@@ -484,12 +505,15 @@ def main(argv=None) -> int:
     r.add_argument("--max-cost", type=float, default=DEFAULT_MAX_COST, help="money cap for the whole test, USD (default 5)")
     r.add_argument("--out", default="scrapeoff-report")
     r.add_argument("--resume", action="store_true", help="resume from journal.jsonl in --out")
+    r.add_argument("--formula", type=int, choices=[2, 3], default=None, help="grading formula: 3 (default) or 2 (legacy)")
     m = sub.add_parser("measure", help="measure a finished run again from its files (no scraping)")
     m.add_argument("config")
     m.add_argument("out")
+    m.add_argument("--formula", type=int, choices=[2, 3], default=None, help="grading formula: 3 (default) or 2 (legacy)")
     rp = sub.add_parser("report", help="rebuild report.json, HTML, Markdown and badges from a finished run's folder")
     rp.add_argument("config")
     rp.add_argument("out")
+    rp.add_argument("--formula", type=int, choices=[2, 3], default=None, help="grading formula: 3 (default) or 2 (legacy)")
     c = sub.add_parser("check", help="CI gate: exit 1 when a grade is too low or fell since the baseline")
     c.add_argument("report")
     c.add_argument("--min-grade", choices=list("ABCDF"))
@@ -508,6 +532,7 @@ def main(argv=None) -> int:
     v.add_argument("report")
     v.add_argument("--rows", help="rows.jsonl.gz (default: next to the report)")
     v.add_argument("--offline", action="store_true", help="no Apify calls")
+    v.add_argument("--formula", type=int, choices=[2, 3], default=None, help="override grading formula (default: use the formula stored in the report)")
     opt = sub.add_parser("optimize", help="simulate blind fallback cascades (using falseok actions) and export cascade_policy.json")
     opt.add_argument("report", help="path to report.json or output directory")
     opt.add_argument("--rows", help="rows.jsonl.gz (default: next to the report)")

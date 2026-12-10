@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="356" viewBox="0 0 880 356" role="img" aria-label="scrapeoff run on the App Store example: both scrapers get an A, then the CI check passes">
-<rect x="0.5" y="0.5" width="879" height="355" rx="12" fill="#15181C" stroke="#15181C"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="400" viewBox="0 0 880 400" role="img" aria-label="scrapeoff run on the App Store example: both scrapers get a provisional A (20 inputs), then the CI check passes">
+<rect x="0.5" y="0.5" width="879" height="399" rx="12" fill="#15181C" stroke="#15181C"/>
 <circle cx="24" cy="22" r="5.5" fill="#FF5F57"/>
 <circle cx="42" cy="22" r="5.5" fill="#FEBC2E"/>
 <circle cx="60" cy="22" r="5.5" fill="#28C840"/>
@@ -10,9 +10,11 @@
 <text x="24" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">pause 30 s before repeat 2</text>
 <text x="24" y="152" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">run lookup-api repeat 2</text>
 <text x="24" y="174" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">run app-page repeat 2</text>
-<text x="24" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7">lookup-api: <tspan fill="#5FB36B" font-weight="700">A</tspan> (score 100.0), coverage 1.0, no cost</text>
-<text x="24" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7">app-page: <tspan fill="#5FB36B" font-weight="700">A</tspan> (score 100.0), coverage 1.0, no cost</text>
-<text x="24" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">wrote scrapeoff-report/report.json, report.html, report.md, badges</text>
-<text x="24" y="306" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7"><tspan fill="#FF8A4C">$</tspan> scrapeoff check scrapeoff-report/report.json --min-grade B</text>
-<text x="24" y="328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#5FB36B">ok: lookup-api A; app-page A</text>
+<text x="24" y="218" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7">lookup-api: <tspan fill="#5FB36B" font-weight="700">A</tspan>? (score 100.0, CI D–A) [COV:A 100 INT:A 100 FLD:A 100 STB:A 100 |</text>
+<text x="24" y="240" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">    SPD:— (5.8k/m) CST:?], coverage 1.0, no cost</text>
+<text x="24" y="262" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7">app-page: <tspan fill="#5FB36B" font-weight="700">A</tspan>? (score 100.0, CI D–A) [COV:A 100 INT:A 100 FLD:A 100 STB:A 100 |</text>
+<text x="24" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">    SPD:— (104.7/m, 55.1x slower than the fastest) CST:?], coverage 1.0, no cost</text>
+<text x="24" y="306" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#8D939C">wrote scrapeoff-report/report.json, report.html, report.md, badges</text>
+<text x="24" y="350" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#FAFAF7"><tspan fill="#FF8A4C">$</tspan> scrapeoff check scrapeoff-report/report.json --min-grade B</text>
+<text x="24" y="372" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#5FB36B">ok: lookup-api A; app-page A</text>
 </svg>

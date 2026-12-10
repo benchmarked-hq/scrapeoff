@@ -1,5 +1,66 @@
 # Changelog
 
+## 3.0.0 (10 Dec 2026)
+
+Default grading switches from Formula 2 to **Formula 3** (multiplicative, harsher, multi-axis) and the report schema
+advances to **schema 3** (additive keys only; every schema-2 key is preserved). Old configs (`config_version = 1`) run
+unchanged.
+
+### Why grades changed
+
+Formula 2's additive average (`0.45 × good_rows + 0.35 × fields_filled + 0.20 × stability`) handed out ~55 free points
+from saturated stability and field averages. A scraper returning 10% fake block pages scored **95.5 (A)** — higher than
+the spotless official Hacker News API (**95.39 A**) — and one dead field out of six dropped the score by only 5.8 points.
+
+Formula 3 replaces the additive average with four multiplicative survival factors (`score = 100 × M_cov × M_int × M_fields × M_stab`):
+10% fake rows drops from 95.5 (A) to **28.2 (F)**, 10% missing inputs drops from 90.0 (A) to **76.8 (C)**, and one dead
+field in six drops from 94.2 (A) to **44.4 (F)**.
+
+### How to keep Formula 2
+
+Formula 2 stays selectable unchanged byte-for-byte for users who need historical numbers:
+- in `scrapeoff.toml`: add `[grade]` with `formula = 2`;
+- on the command line: pass `--formula 2` to `scrapeoff run`, `scrapeoff report`, or `scrapeoff verify`.
+
+`scrapeoff verify` automatically recomputes with the formula stored in `report.json` (both formula 2 and formula 3).
+`scrapeoff check --baseline` refuses to compare reports graded with different formulas (exits `2` with a clear message).
+
+### Calibrated on real runs
+
+Formula 3 was re-run on every real test we had (jobs, Google Play, App Store, Hacker News 100k) before release, and
+three rules changed because of what that showed:
+- **List mode does not grade row turnover.** A search returns new rows hours later (new job postings); the row-set
+  overlap between repeats is reported, not graded. Without this, a fresh scraper lost to one serving cached results.
+- **The failed-run cap starts under 95% of runs ok**, not at the first failure: one network error in 50 per-input runs
+  is already counted in coverage.
+- **A scraper tested alone that marks over 20% of its inputs gone is capped at C**: nobody can confirm them, and
+  `gone_when` must not become a way to hide misses.
+
+### Added
+
+- **Formula 3** (`grade.identity.formula = 3`, default): multiplicative score across coverage (`c^2.5`), split mutually
+  exclusive integrity (`(1 - f_eff)^12 × (1 - r_noise)^3 × (1 - r_req_fail)`), worst-field + 1.5× filler penalty
+  (`(0.80 × mean(F_i) + 0.20 × min(F_i))^2`), and stability (`S_runs × (S_rows × S_vals)^2`), plus 13 hard caps
+  (percentage fake caps require `fake >= 2`).
+- **6 dimension sub-grades** (`grade.axes = {cov, int, fld, stb, spd, cst}`): shown in `report.json`, `report.md`,
+  `report.html` (6-tile strip), and the CLI summary line. Never change the main score.
+  - `[bench] speed_class = "api" | "http" | "browser" | "search" | "none"` (default `"none"`): logarithmic throughput
+    bands times speed health (timeouts, 429s, p95/p50 jitter); with `"none"`, emits raw inputs/min and peer slowdown
+    against scrapers passing `COV >= 50` and `fake < 5%`.
+  - `CST`: cost per 1k good rows (`A <= $0.25`, `B <= $1`, `C <= $5`, `D <= $20`, else `F`); declared costs print `*`,
+    unknown or small-sample costs print `?`.
+- **Gone inputs** (`[bench] gone_when = [{field = "deleted", equals = true}, ...]`): OR list of `field`/`equals` pairs;
+  in page mode, HTTP 404/410 also counts as gone when no scraper got a good row. Gone inputs leave coverage denominators
+  and `r_req_fail`, are reported under `inputs.gone` (top-level and per scraper), and trigger a visible warning above 20%.
+- **Field option `nonzero = true`** (default `false`): treats `0` / `0.0` as invalid for that field only while keeping
+  `price = 0` valid by default.
+- **Input-level Wilson 95% intervals and grade band** (`grade.grade_band`): Wilson `n` uses graded inputs rather than
+  `inputs × repeats`; low..high letter band is shown next to the score.
+- **Provisional grades** (`grade.provisional`): fewer than 100 graded inputs marks the letter as `A?` in reports, CLI,
+  and badges (20 inputs remains the minimum to earn any grade).
+- **Schema 3**: additive keys `grade.axes`, `grade.provisional`, `grade.grade_band`, `inputs.gone`, and
+  `scrapers.<name>.inputs_gone`.
+
 ## 2.0.0 (10 Dec 2026)
 
 The report schema changed (1 -> 2), so this is a major version. Old configs (`config_version = 1`) run unchanged,

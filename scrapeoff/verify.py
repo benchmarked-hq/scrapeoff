@@ -140,7 +140,13 @@ def config_from_report(rep: dict, base: Path, *, inputs: list[Input] | None = No
 from .grade import FORMULA  # noqa: E402
 
 
-def verify_offline(rep: dict, base: Path, rows_path: Path | None = None) -> tuple[Check, object, list]:
+def verify_offline(
+    rep: dict,
+    base: Path,
+    rows_path: Path | None = None,
+    *,
+    formula: int | None = None,
+) -> tuple[Check, object, list]:
     from .engine import scan_rows_meta
     from .measure import evaluate_stream, falseok_identity
     ch = Check()
@@ -191,6 +197,21 @@ def verify_offline(rep: dict, base: Path, rows_path: Path | None = None) -> tupl
             cfg = config_from_report(rep, base)
     except ConfigError as e:
         cfg_err = str(e)
+    their_formulas = {((s or {}).get("grade") or {}).get("identity", {}).get("formula")
+                      for s in (rep.get("scrapers") or {}).values() if isinstance(s, dict)} - {None}
+    norm_formulas: set[int] = set()
+    for tf in their_formulas:
+        if isinstance(tf, int) and not isinstance(tf, bool):
+            norm_formulas.add(tf)
+        elif isinstance(tf, str) and tf.isdigit():
+            norm_formulas.add(int(tf))
+
+    if cfg is not None:
+        if formula is not None:
+            cfg.grade.formula = formula
+        elif len(norm_formulas) == 1 and next(iter(norm_formulas)) in (2, 3):
+            cfg.grade.formula = next(iter(norm_formulas))
+
     try:
         if cfg is not None:
             m, meta = evaluate_stream(cfg, doc_from_report(rep), rows_path, compact_inputs=True)
@@ -268,14 +289,25 @@ def verify_offline(rep: dict, base: Path, rows_path: Path | None = None) -> tupl
         if not _equal_projected(rep.get(key), m[key]):
             theirs_k = _project(rep.get(key), m[key])
             problems.extend(_diff_keys({key: m[key]}, {key: theirs_k}))
-    their_formulas = {((s or {}).get("grade") or {}).get("identity", {}).get("formula")
-                      for s in (rep.get("scrapers") or {}).values() if isinstance(s, dict)} - {None}
-    if rep.get("schema") == 1 or (their_formulas and their_formulas != {FORMULA}):
+    if m.get("inputs_gone") is not None and isinstance(inp_obj.get("gone"), dict):
+        if not _equal_projected(inp_obj.get("gone"), m["inputs_gone"]):
+            theirs_k = _project(inp_obj.get("gone"), m["inputs_gone"])
+            problems.extend(_diff_keys({"inputs.gone": m["inputs_gone"]}, {"inputs.gone": theirs_k}))
+    if rep.get("schema") == 1 or (1 in norm_formulas):
         made = ", ".join(str(f) for f in sorted(their_formulas, key=str)) or "1"
         ch.add("measures and grade", "fail",
                f"made by scrapeoff 0.1.x (schema {rep.get('schema')}, grade formula {made}); this scrapeoff grades with formula "
-               f"{FORMULA}, which changed some measures on purpose, so it cannot recompute that report. "
+               f"{FORMULA} (and supports formula 2), which changed some measures on purpose, so it cannot recompute that report. "
                "Verify it with the version that made it: pip install 'scrapeoff<2'")
+        return ch, cfg, []
+    if len(norm_formulas) > 1:
+        ch.add("measures and grade", "fail",
+               f"report mixes multiple grading formulas ({', '.join(str(x) for x in sorted(norm_formulas))})")
+        return ch, cfg, []
+    if norm_formulas and next(iter(norm_formulas)) not in (2, 3):
+        made = ", ".join(str(f) for f in sorted(norm_formulas))
+        ch.add("measures and grade", "fail",
+               f"unsupported grade formula {made}; this scrapeoff supports formulas 2 and 3")
         return ch, cfg, []
     if problems:
         hint = "" if same_falseok else (f" (falseok here is {mine.get('version')}, the report used {theirs.get('version')}:"
@@ -373,13 +405,20 @@ def verify_online(rep: dict, cfg, rows: list, ch: Check, client, workers: int = 
                f"{c_ok} match, {c_bad} differ, {c_unc} need the run owner's token" + (": " + "; ".join(cdet) if cdet else ""))
 
 
-def verify(report_path: Path, rows_path: Path | None = None, online: bool = True, client=None) -> Check:
+def verify(
+    report_path: Path,
+    rows_path: Path | None = None,
+    online: bool = True,
+    client=None,
+    *,
+    formula: int | None = None,
+) -> Check:
     rep = json.loads(Path(report_path).read_text(encoding="utf-8"))
     if not isinstance(rep, dict):
         ch = Check()
         ch.add("schema", "fail", "not a JSON object")
         return ch
-    ch, cfg, rows = verify_offline(rep, Path(report_path).parent, rows_path)
+    ch, cfg, rows = verify_offline(rep, Path(report_path).parent, rows_path, formula=formula)
     if online and cfg is not None and any(s.kind == "apify" for s in cfg.scrapers):
         if client is None:
             from .runners.apify import Client

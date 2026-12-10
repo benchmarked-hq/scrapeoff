@@ -1,7 +1,7 @@
 """report.md, a view of report.json: title, summary table, inputs not resolved, one footer line."""
 from __future__ import annotations
 
-from .html import SUMMARY_HEAD, _d, _l, _resolve_inputs_view, input_value, summary_cells
+from .html import SUMMARY_HEAD, _d, _l, _num, _resolve_inputs_view, format_axes_text, input_value, summary_cells
 
 UNRESOLVED_CAP = 20
 
@@ -21,22 +21,36 @@ def render_markdown(rep: dict, *, base_dir=None, inputs_view=None) -> str:
     """The report as GitHub-flavoured Markdown."""
     rep = _d(rep)
     b = _d(rep.get("bench"))
+    inp = _d(rep.get("inputs"))
+    gone = _d(inp.get("gone"))
+    gone_cnt, gone_share = gone.get("count"), gone.get("share")
     names = [str(n) for n in _d(rep.get("scrapers"))]
     view = inputs_view if inputs_view is not None else _resolve_inputs_view(rep, names, UNRESOLVED_CAP, base_dir)
+    gone_txt = f" · {gone_cnt} gone ({float(gone_share) * 100:.1f}%)" if (_num(gone_cnt) and gone_cnt > 0 and _num(gone_share)) else ""
     out = [f"# scrapeoff: {cell(b.get('name') or 'report')}", "",
-           f"Mode {cell(b.get('mode'))} · {cell(_d(rep.get('inputs')).get('count'))} inputs · "
+           f"Mode {cell(b.get('mode'))} · {cell(inp.get('count'))} inputs{gone_txt} · "
            f"{cell(b.get('repeats'))} repeats · {cell(rep.get('started_at'))} to {cell(rep.get('finished_at'))}", ""]
     if rep.get("complete") is False or rep.get("interrupted"):
         out += ["> **Incomplete test**: not every planned run ran"
                 + (" (interrupted)" if rep.get("interrupted") else "") + ". The numbers cover only what ran.", ""]
-    out += [_row(SUMMARY_HEAD), "|" + "---|" * len(SUMMARY_HEAD)]
-    out += [_row(summary_cells(rep, n)) for n in names]
+    if _num(gone_share) and float(gone_share) > 0.20:
+        out += [f"> **Warning**: {gone_cnt} of {inp.get('count')} inputs ({float(gone_share) * 100:.1f}%) were marked gone and excluded from coverage.", ""]
+    has_axes = any(bool(_d(_d(_d(rep.get("scrapers")).get(n)).get("grade")).get("axes")) for n in names)
+    head = (SUMMARY_HEAD[:2] + ["Axes"] + SUMMARY_HEAD[2:]) if has_axes else SUMMARY_HEAD
+    out += [_row(head), "|" + "---|" * len(head)]
+    for n in names:
+        cells = summary_cells(rep, n)
+        if has_axes:
+            s_obj = _d(_d(rep.get("scrapers")).get(n))
+            ax_txt = format_axes_text(_d(s_obj.get("grade")).get("axes"), ipm=_d(s_obj.get("speed")).get("inputs_per_min"))
+            cells = cells[:2] + [ax_txt or "–"] + cells[2:]
+        out.append(_row(cells))
     for n in names:
         raw_in = _d(_d(rep.get("scrapers")).get(n)).get("inputs")
         if hasattr(raw_in, "unresolved_summary"):
             bad_n, bad_top = raw_in.unresolved_summary(UNRESOLVED_CAP)
         elif raw_in is not None:
-            bad = [i for i in _l(raw_in) if isinstance(i, dict) and i.get("state") != "resolved"]
+            bad = [i for i in _l(raw_in) if isinstance(i, dict) and i.get("state") not in ("resolved", "gone")]
             bad_n, bad_top = len(bad), bad[:UNRESOLVED_CAP]
         elif view is not None and n in view.unresolved:
             bad_n, bad_top = view.unresolved[n]

@@ -9,6 +9,22 @@ from .stats import load_per_input_ok, paired_ab_test, two_proportion_pvalue
 DEFAULT_MAX_DROP = 5.0
 
 
+class FormulaMismatchError(ValueError):
+    """Raised when check --baseline compares two reports graded with different formulas."""
+
+
+def report_formulas(rep: dict) -> set[int]:
+    out: set[int] = set()
+    for s in (rep.get("scrapers") or {}).values():
+        if isinstance(s, dict):
+            f = ((s.get("grade") or {}).get("identity") or {}).get("formula")
+            if isinstance(f, int) and not isinstance(f, bool):
+                out.add(f)
+            elif isinstance(f, str) and f.isdigit():
+                out.add(int(f))
+    return out
+
+
 def _letter_rank(letter) -> int:
     return ORDER.index(letter) if letter in ORDER else len(ORDER)
 
@@ -39,7 +55,17 @@ def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None,
           max_drop: float = DEFAULT_MAX_DROP, allow_ungraded: bool = False, *,
           significant: bool = False, max_p95_s: float | None = None, max_cost_per_1k: float | None = None,
           alpha: float = 0.05, report_dir: Path | None = None, baseline_dir: Path | None = None) -> list[str]:
-    """Returns the problems (empty = pass). Reads only keys schema 1/2 define; unknown keys are ignored."""
+    """Returns the problems (empty = pass). Reads only keys schema 1/2/3 define; unknown keys are ignored."""
+    if baseline is not None:
+        rf = report_formulas(rep)
+        bf = report_formulas(baseline)
+        if rf and bf and rf != bf:
+            r_s = ", ".join(str(x) for x in sorted(rf))
+            b_s = ", ".join(str(x) for x in sorted(bf))
+            raise FormulaMismatchError(
+                f"cannot compare reports graded with different formulas (report uses formula {r_s}, baseline uses formula {b_s}); "
+                f"re-grade with --formula {b_s} or update the baseline"
+            )
     problems = []
     all_s = rep.get("scrapers") or {}
     names = scrapers or list(all_s)

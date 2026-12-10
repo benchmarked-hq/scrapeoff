@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import BATCH_PLACEHOLDERS, Config, Input, ONE_PLACEHOLDER
 from .util import canonical_json, sanitize_json, sha256_of
 
-SCHEMA = 2
+SCHEMA = 3
 ROWS_FILE = "rows.jsonl.gz"
 INPUTS_FILE = "inputs.jsonl.gz"
 REDACTED = "[redacted]"
@@ -343,7 +343,7 @@ def build_inputs_blob(cfg_inputs: list[Input], scraper_inputs: dict[str, object]
         si = scraper_inputs[name]
         key_prefix = f"{compact(name)}:"
         if hasattr(si, "resolved") and hasattr(si, "good_rows"):
-            s_fast.append((True, key_prefix, si.resolved, si.good_rows, si.rows, si.errors, si.duration_s, si.repeats, bool(si.errors), bool(si.duration_s)))
+            s_fast.append((True, key_prefix, si.resolved, si.good_rows, si.rows, si.errors, si.duration_s, si.repeats, bool(si.errors), bool(si.duration_s), getattr(si, "gone", None)))
         else:
             s_fast.append((False, key_prefix, si))
 
@@ -357,9 +357,12 @@ def build_inputs_blob(cfg_inputs: list[Input], scraper_inputs: dict[str, object]
         sparts: list[str] = []
         for entry in s_fast:
             if entry[0]:
-                _, kp, res, good, rows, errs, durs, rep_n, has_e, has_d = entry
+                _, kp, res, good, rows, errs, durs, rep_n, has_e, has_d, gone_ba = entry
                 r = res[i]
-                st = "resolved" if r == rep_n else ("partial" if r else "missed")
+                if gone_ba is not None and gone_ba[i]:
+                    st = "gone"
+                else:
+                    st = "resolved" if r == rep_n else ("partial" if r else "missed")
                 es = compact(errs[i]) if (has_e and i in errs) else "[]"
                 ds = compact(durs[i]) if (has_d and i in durs) else "null"
                 sparts.append(f'{kp}{{"duration_s":{ds},"errors":{es},"good_rows":{good[i]},"resolved":{r},"rows":{rows[i]},"state":"{st}"}}')
@@ -575,7 +578,7 @@ def read_inputs_for_views(path: Path, scraper_names: list[str], cap: int = 50,
         if isinstance(sc, dict):
             for n in scraper_names:
                 sd = sc.get(n)
-                if isinstance(sd, dict) and sd.get("state") != "resolved":
+                if isinstance(sd, dict) and sd.get("state") not in ("resolved", "gone"):
                     totals[n] += 1
                     if len(tops[n]) < cap:
                         item = dict(sd)
@@ -593,7 +596,7 @@ def _make_inputs_view(cfg_inputs: list[Input], scraper_inputs: dict[str, object]
         if hasattr(si, "unresolved_summary"):
             unresolved[name] = si.unresolved_summary(cap)
         elif isinstance(si, list):
-            bad = [x for x in si if isinstance(x, dict) and x.get("state") != "resolved"]
+            bad = [x for x in si if isinstance(x, dict) and x.get("state") not in ("resolved", "gone")]
             unresolved[name] = (len(bad), bad[:cap])
         else:
             unresolved[name] = (0, [])
@@ -664,6 +667,14 @@ def build_from_eval(cfg: Config, doc: dict, rows_fp: str, row_count: int, run_fp
         truth = {"file": cfg.bench.truth, "fingerprint": sha256_of(tp.read_bytes()) if tp.is_file() else None,
                  "error": m.get("truth_error")}
     b = cfg.bench
+    inputs_block = {"count": len(cfg.inputs), "fingerprint": doc.get("inputs_fingerprint") or cfg.inputs_fingerprint,
+                    "file": INPUTS_FILE, "file_fingerprint": inputs_file_fp}
+    if m.get("inputs_gone") is not None:
+        inputs_block["gone"] = m["inputs_gone"]
+    bench_block = {"name": b.name, "mode": b.mode, "key": b.key, "repeats": b.repeats,
+                   "repeat_delay_s": b.repeat_delay_s, "timeout_s": b.timeout_s}
+    if b.speed_class != "none":
+        bench_block["speed_class"] = b.speed_class
     body = {
         "schema": SCHEMA,
         "tool": "scrapeoff",
@@ -671,14 +682,12 @@ def build_from_eval(cfg: Config, doc: dict, rows_fp: str, row_count: int, run_fp
         "created_at": _now(),
         "started_at": doc.get("started_at"),
         "finished_at": doc.get("finished_at"),
-        "bench": {"name": b.name, "mode": b.mode, "key": b.key, "repeats": b.repeats,
-                  "repeat_delay_s": b.repeat_delay_s, "timeout_s": b.timeout_s},
+        "bench": bench_block,
         "config": config,
         "config_redacted": n_red,
         "config_fingerprint": cfg.fingerprint,
         "config_changed_since_run": bool(doc.get("config_fingerprint")) and doc.get("config_fingerprint") != cfg.fingerprint,
-        "inputs": {"count": len(cfg.inputs), "fingerprint": doc.get("inputs_fingerprint") or cfg.inputs_fingerprint,
-                   "file": INPUTS_FILE, "file_fingerprint": inputs_file_fp},
+        "inputs": inputs_block,
         "truth": truth,
         "money": {"budget_usd": doc.get("budget_usd"), "spent_usd": doc.get("spent_usd")},
         "complete": m["complete"],

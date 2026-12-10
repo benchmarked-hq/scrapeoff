@@ -196,6 +196,8 @@ key = "id"
 repeats = 2
 repeat_delay_s = 0
 timeout_s = 30
+[grade]
+formula = 2  # pinned to formula 2 (Condition5 asserts formula-2 letters/scores)
 [fields]
 id = {{ type = "text", required = true }}
 title = {{ type = "text", required = true }}
@@ -272,7 +274,7 @@ class Condition5(unittest.TestCase):
         # the D cap (coverage < 50 %) is unreachable from a real run: score <= coverage, so coverage < 50 is F already.
         # Direct call: the cap only matters if quality could exceed 100, which it cannot.
         m = {"coverage": {"value": 0.49}, "good_rows": {"value": 1}, "fields_filled": {"value": 1}, "required_min": 1}
-        out = grade(m, {"value": 1}, inputs=50, repeats=2, complete=True, falseok={"version": "0.7.0"})
+        out = grade(m, {"value": 1}, inputs=50, repeats=2, complete=True, falseok={"version": "0.7.0"}, formula=2)
         self.assertEqual(out["letter"], "F")
         self.assertEqual(out["caps"], [])
 

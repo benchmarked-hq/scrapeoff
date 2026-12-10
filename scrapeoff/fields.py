@@ -247,7 +247,11 @@ def check(value, spec: FieldSpec) -> tuple[bool, str]:
             ok = isinstance(value, (str, int, float)) and not isinstance(value, bool)
     elif t in ("number", "money"):
         n = parse_number(value)
-        ok = n is not None and (spec.min is None or n >= spec.min) and (spec.max is None or n <= spec.max)
+        if n is None:
+            return False, "type"
+        if spec.nonzero and n == 0.0:
+            return False, "nonzero"
+        ok = (spec.min is None or n >= spec.min) and (spec.max is None or n <= spec.max)
     elif t == "url":
         ok = is_url(value)
     elif t == "date":
@@ -277,6 +281,7 @@ def compile_checker(spec: FieldSpec, cache_limit: int = 65_536):
     name_cf = spec.name.lower() if spec.name.isascii() else spec.name.casefold()
     min_v = spec.min
     max_v = spec.max
+    nonzero = spec.nonzero
     enum_set = frozenset(v.casefold() for v in spec.values or []) if t == "enum" else None
     pat_rx = re.compile(spec.pattern) if t == "regex" and spec.pattern else None
 
@@ -287,6 +292,7 @@ def compile_checker(spec: FieldSpec, cache_limit: int = 65_536):
     MISSING = (False, "missing")
     FILLER_RES = (False, "filler")
     TYPE_RES = (False, "type")
+    NONZERO_RES = (False, "nonzero")
 
     def _check_str(s: str) -> tuple[bool, str]:
         res = str_cache.get(s)
@@ -308,8 +314,13 @@ def compile_checker(spec: FieldSpec, cache_limit: int = 65_536):
                 res = OK if sl in enum_set else TYPE_RES
             elif t == "number" or money:
                 n = parse_number(s)
-                ok = n is not None and (min_v is None or n >= min_v) and (max_v is None or n <= max_v)
-                res = OK if ok else TYPE_RES
+                if n is None:
+                    res = TYPE_RES
+                elif nonzero and n == 0.0:
+                    res = NONZERO_RES
+                else:
+                    ok = (min_v is None or n >= min_v) and (max_v is None or n <= max_v)
+                    res = OK if ok else TYPE_RES
             elif t == "url":
                 res = OK if is_url(s) else TYPE_RES
             elif t == "date":
@@ -342,8 +353,13 @@ def compile_checker(spec: FieldSpec, cache_limit: int = 65_536):
             except OverflowError:
                 res = TYPE_RES
             else:
-                ok = math.isfinite(vf) and (min_v is None or vf >= min_v) and (max_v is None or vf <= max_v)
-                res = OK if ok else TYPE_RES
+                if not math.isfinite(vf):
+                    res = TYPE_RES
+                elif nonzero and vf == 0.0:
+                    res = NONZERO_RES
+                else:
+                    ok = (min_v is None or vf >= min_v) and (max_v is None or vf <= max_v)
+                    res = OK if ok else TYPE_RES
         elif t == "bool":
             res = OK if (v == 0 or v == 1) else TYPE_RES
         elif t == "enum":

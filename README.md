@@ -9,6 +9,20 @@ A scraper is any program that prints JSON, or an actor on Apify.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.svg" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
 
+## What's new in 3.0
+
+- **Much harsher grades (formula 3).** The score is now multiplied, not added: `coverage^2.5 × integrity × fields × stability`.
+  1 input missed in 10 was an A, now it is a C. 2% fake rows was an A, now a C; 5% is an F. One field in six left
+  half empty was an A, now a D. Hard caps on top, each written in the report with its reason.
+- **Six sub-grades next to every grade**: `COV INT FLD STB | SPD CST`, so you see where a scraper wins and loses.
+  Speed is graded per kind of scraper (`speed_class = "api" | "http" | "browser" | "search"`), price stays outside the grade.
+- **Gone inputs**: `gone_when = [{field = "deleted", equals = true}]` leaves out what no source can return (deleted
+  posts, 404 pages) instead of failing everyone on it. A scraper tested alone cannot use it to hide its misses.
+- **Honest small samples**: under 100 inputs the letter is provisional (`A?`), and a grade band from the 95% interval
+  sits next to the score.
+- **Old numbers on demand**: `[grade] formula = 2` or `--formula 2` gives the 2.x grade byte for byte. The GitHub
+  Action keeps installing 2.0.0 until you set `scrapeoff-version: 3.0.0`.
+
 ## What's new in 2.0
 
 - **Faster and smaller.** On 100,000 Hacker News posts (377,788 rows): `scrapeoff report` 54.8 s -> 6.9 s, peak memory
@@ -56,7 +70,7 @@ scrapeoff run scrapeoff.toml
 It runs each scraper twice, 30 seconds apart. When we ran it (9 Dec 2026, home connection) it took 48 seconds and
 ended with:
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-light.svg" alt="scrapeoff run on the App Store example: lookup-api A, app-page A, then scrapeoff check prints ok"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-light.svg" alt="scrapeoff run on the App Store example: lookup-api A? and app-page A? (20 inputs, provisional) with six sub-grades each, then scrapeoff check prints ok"></picture>
 
 Open `scrapeoff-report/report.html` in a browser. Then try the CI gate:
 
@@ -71,7 +85,7 @@ starting `scrapeoff.toml` with the fields, their types and a key. Add your input
 
 ## At scale
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared; official API A 95.39, 96.8% covered; Algolia B 88.89, 88.9% covered; 0 fake rows each"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/scale-light.svg" alt="scrapeoff at scale: 100,000 Hacker News posts from two free APIs, run twice: 377,788 rows compared; graded by scrapeoff 3.0 with 3,209 deleted posts left out: official API A 99.98, 100.0% covered; Algolia B 80.83, 91.8% covered; 0 fake rows each"></picture>
 
 A real run on 9 Dec 2026: the official Hacker News API against the Algolia search API, the same 100,000 post ids,
 twice. Each scraper got its 100,000 ids through `{inputs:file}` and the two ran one after the other;
@@ -134,7 +148,7 @@ limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/d
 
 `scrapeoff run` writes a folder (`scrapeoff-report/` unless you give `--out`), and `report.html` in it looks like this (a real run: our App Store actor against two plain scripts):
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-light.png" alt="report.html: one card per scraper with its grade tile, score, bars for coverage, good rows, fields filled, stability and fake rows, and the cost per 1k inputs"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/report-light.png" alt="report.html: one card per scraper with its grade tile (A?, A?, B?), score and grade band, six sub-grade tiles, bars for coverage, good rows, fields filled, stability and fake rows, and the cost per 1k inputs"></picture>
 
 The whole folder:
 
@@ -159,37 +173,54 @@ rule that fired and the start of the body.
 
 ## The grade and the measures
 
-The grade is about quality only. The price sits next to it, never inside it.
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/faceoff-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/faceoff-light.png" alt="The face-off: our jobs actor A 93.7 against the most used rival A 93.9, same jobs, 0 differences"></picture>
+The grade is about quality only (Formula 3, default in 3.0; keep Formula 2 with `[grade] formula = 2` or `--formula 2`).
+Speed and price sit next to it as sub-grades, never inside the main score.
 
 ```
-quality = 0.45 × good rows + 0.35 × fields filled + 0.20 × stability      (each 0–100)
-score   = coverage × quality / 100
+score   = 100 × M_cov × M_int × M_fields × M_stab              (A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F)
+M_cov   = c ^ 2.5                                              c = coverage (× yield in list mode), gone inputs out
+M_int   = (1 − f_eff)^12 × (1 − r_noise)^3 × (1 − r_req_fail)  mutually exclusive over max(rows.returned, 1)
+M_fields = (0.80 × mean(F_i) + 0.20 × min(F_i)) ^ 2            F_i = max(0, 1 − e_i − 1.5 × φ_i) on resolvable inputs
+M_stab  = S_runs × (S_rows × S_vals) ^ 2                       ok runs × (row overlap × value agreement)^2;
+                                                               list mode: S_rows = 1 (a search may find new rows later)
 ```
 
-A from 90, B from 80, C from 70, D from 60, else F. Coverage under 50% caps the grade at D; good rows under 50%, or
-a required field under 50%, is F. No grade at all (with the reason written down) under 20 inputs, under 2 repeats, or
-when the test did not finish.
+No grade under 20 graded inputs, under 2 repeats, or when the test did not finish. Under 100 graded inputs the letter
+is marked **provisional** (`A?` in reports, CLI and badge), and a 95% **grade band** (input-level Wilson interval, e.g.
+`B–A`) sits next to the score.
 
-In list mode the coverage is multiplied by the **yield**: good rows against the best scraper's on the same queries,
-so a search that stops after one row no longer beats one that returns 50.
+**Hard caps** (every firing cap is recorded in `grade.caps`; percentage fake caps require `fake >= 2`):
 
-- **Coverage**: the share of inputs that got at least one good row, over all repeats. A failed run counts as zero.
-- **Good row**: linked to its input, has the key, every required field passes its type, not fake, not a duplicate.
-- **Fields filled**: per field, the share of resolved inputs whose row has a real value of the right type. An optional
-  field counts only where some scraper found a value: a comment has no title, and that is not a miss.
-  "N/A", "null", "Loading..." and `{{title}}` are filler, not values; a price of 0 is a price.
-- **Fake rows**: block pages, captchas, login walls and "not found" text in any field (20 languages), an HTML page or
-  an error JSON pasted into a text field, rows that lost most of their usual fields, the same block template answering
-  different inputs.
-- **Stability**: the share of values that stayed the same between repeats (fields marked `volatile` are left out;
-  times within 15 minutes count as the same).
-- **Disagreement**: with two scrapers, how often they differ per field; with three or more, who leaves the majority.
-  Not part of the grade: a majority is not the truth.
-- **Speed**: total run time, inputs resolved per minute, latency p50/p90/p95/p99. **Cost**: per 1,000 resolved inputs.
-- **Statistics**: coverage and good rows carry a 95% interval, and every pair of scrapers gets a paired test on the
-  same inputs: "official leads by 6.3 pp (p=0.0000, significant at n=2000)" or "this gap is noise".
+| Trigger | Cap | Trigger | Cap |
+|---|---|---|---|
+| Effective fake rate `f_eff >= 5%` | **F** | Any required field `< 75%` (linked rows) | **F** |
+| Effective fake rate `f_eff >= 2%` | **max C** | Any required field `< 90%` (linked rows) | **max C** |
+| Effective fake rate `f_eff >= 1%` | **max B** | Good rows `< 75%` | **F** |
+| Effective coverage `c < 60%` | **F** | Dead optional field `F_i < 10%` | **max D** |
+| Effective coverage `c < 75%` | **max D** | Run reliability `runs_ok < 75%` / `< 95%` | **F** / **max C** |
+| Effective coverage `c < 90%` | **max C** | Repeat stability `S_rows × S_vals < 0.85` | **max D** |
+
+**Six dimension sub-grades** (`grade.axes`, shown in `report.html`, `report.md`, CLI and `report.json`):
+
+- **`COV`**, **`INT`**, **`FLD`**, **`STB`**: `100 × M_axis` on the `A/B/C/D/F` scale.
+- **`SPD[class]`**: good inputs/min on logarithmic `speed_class` bands (`api`, `http`, `browser`, `search`) times speed
+  health (timeouts, 429s, `p95/p50` jitter). With `speed_class = "none"` (default): `SPD:—` plus raw inputs/min and
+  `N.Nx slower than the fastest` against scrapers with `COV >= 50` and `fake < 5%`.
+- **`CST`**: USD per 1k good rows (`A <= $0.25`, `B <= $1`, `C <= $5`, `D <= $20`, else `F`). Declared costs print `*`;
+  unknown or small-sample costs print `?`.
+
+Key measure rules:
+- **Gone inputs**: `[bench] gone_when = [{field = "deleted", equals = true}, ...]` (and HTTP 404/410 in page mode)
+  excludes inputs that no scraper resolved from coverage denominators and `r_req_fail` (warning above 20%). A scraper
+  tested alone that marks over 20% of inputs gone is capped at C: nobody can confirm them.
+- **Fields & filler**: `e_i` counts missing, wrong type, and `nonzero = true` zero failures; `φ_i` counts filler
+  (`"N/A"`, `"null"`, `"Loading..."`, `{{title}}`) at 1.5× weight. Optional fields count only where some source found a
+  value; `0` stays a valid price unless `nonzero = true`. `min(F_i)` requires support `>= max(10, 2% of good rows)`.
+- **Integrity & fakes**: `f_eff = (fake_high + 0.5 × fake_medium) / rows` when `falseok` gives row confidence, else 1
+  per fake row; `r_noise` counts duplicates + error rows + unlinked non-fake rows; `r_req_fail` counts linked non-fake
+  non-noise rows failing a required field.
+- **Disagreement & statistics**: pair/majority disagreement is never part of the grade; Wilson 95% CIs are computed at
+  input level (`n = graded inputs`) alongside paired McNemar A/B tests (`paired_ab`).
 
 Fake rows, caught as they stream past (224 of 225 on a set built after the rules were frozen, 1 false alarm in 4,145 real rows):
 
@@ -200,7 +231,7 @@ tracking parameters in URLs, dates): [docs/agreement.md](https://github.com/benc
 
 ## Badges
 
-Each scraper gets a badge like `scrapeoff · app-page | A · 100% covered · n=40`. The cost appears on it only when it was
+Each scraper gets a badge like `scrapeoff · app-page | B? · 98% covered · n=49` (`?` = under 100 inputs). The cost appears on it only when it was
 billed by a platform (Apify), never when it was declared.
 
 <img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-ours.svg" alt="scrapeoff badge for ours"> <img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-lookup-api.svg" alt="scrapeoff badge for lookup-api"> <img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/badge-app-page.svg" alt="scrapeoff badge for app-page">

@@ -459,6 +459,7 @@ def evaluate_page_mode(
                 "words": n_toks,
                 "verdict": verdict,
                 "action": action,
+                "confidence": fo["confidence"],
                 "reason": fo["reason"],
                 "throttled_429": throttled,
                 "has_truth": has_truth,

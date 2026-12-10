@@ -89,7 +89,7 @@ class Step4Core(unittest.TestCase):
             self.assertIn(f, names)
         self.assertNotIn("runs.json", names)
         r = self.rep
-        self.assertEqual(r["schema"], 2)
+        self.assertEqual(r["schema"], 3)  # Schema 3 in scrapeoff 3.0.0 (additive over Schema 2)
         self.assertTrue(r["complete"])
         self.assertEqual(r["scrapers"]["good"]["grade"]["letter"], "A")
         self.assertEqual(r["scrapers"]["good"]["label"], "self-reported")

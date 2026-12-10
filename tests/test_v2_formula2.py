@@ -28,10 +28,11 @@ class Formula2(unittest.TestCase):
         return d / "report.json"
 
     def test_formula_is_2(self):
-        self.assertEqual(grade.FORMULA, 2)
+        # Pinned in 3.0.0: formula 3 is now default; formula 2 stays selectable via --formula 2
+        self.assertEqual(grade.FORMULA, 3)
         rep = json.loads((self.src / "report.json").read_text())
         for s in rep["scrapers"].values():
-            self.assertEqual(s["grade"]["identity"]["formula"], 2)
+            self.assertEqual(s["grade"]["identity"]["formula"], 3)
 
     def test_old_formula_report_gets_clear_message(self):
         def old(r):
