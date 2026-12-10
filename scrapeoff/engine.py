@@ -40,7 +40,7 @@ from .link import norm_text as link_norm_text
 from .link import norm_url
 from .runners.apify import APIFY_COST_BASES
 from .stats import latency_percentiles, paired_scraper_comparisons, wilson_ci
-from .util import _C_CANON_ENCODER, canonical_json, compile_path, sha256_of
+from .util import _C_CANON_ENCODER, canonical_json, compile_path, link_note, run_net_seconds, sha256_of
 
 CONSTANT_SHARE = 0.30
 CONSTANT_MIN_ROWS = 10
@@ -56,6 +56,8 @@ _LAT_KEYS_SET = frozenset(("seconds", "latency_s", "latency_ms"))
 MAX_SCAN_DEPTH = 4
 USUAL_SHARE = 0.50
 HOLLOW_MIN_ROWS = 20
+SCALE_MIN_ROWS = 1000             # below this many rows (or this many on every input) the report says "not tested at scale"
+SCALE_MIN_ROWS_PER_INPUT = 200
 HOLLOW_MIN_FIELDS = 3
 
 _EQUAL = _agree.EQUAL
@@ -714,6 +716,8 @@ class _ScraperState:
             for j in range(self.n_fields)
         ]
         self.fake_map: dict[int, list[str]] = {}
+        self.const_cands: dict[tuple[str, str], list[int]] = {}   # (field, value) seen on > 30% of one run's rows -> row indices, judged across inputs later
+        self.unlinked_examples: list[str] = []
         self.field_failures: list[Counter] = [Counter() for _ in range(self.n_fields)]
         self.field_valid_counts: list[int] = [0] * self.n_fields
         self.per_in_errors: dict[int, list[str]] = {}
@@ -1293,9 +1297,9 @@ def _evaluate_core(
                     continue
                 best_val, best_n = max(cc.items(), key=lambda kv: kv[1])
                 if best_n > thresh and best_n > 1:
-                    reason = f"constant_value:{fname}"
-                    for li in buf.const_rows[ci][best_val]:
-                        st.add_fake(li, reason)
+                    # Not marked yet: a value constant inside one input (a hotel name on all its reviews) is
+                    # honest; it is judged across inputs once all rows are in (pass 2A).
+                    st.const_cands.setdefault((fname, best_val), []).extend(buf.const_rows[ci][best_val])
             if buf.title_inputs is not None:
                 reason = f"repeated_title:{title_field_name}"
                 trows = buf.title_rows
@@ -1442,7 +1446,9 @@ def _evaluate_core(
                         fk = st.flat_input_key
                         iv = raw_obj.get(fk) if fk is not None else st.input_extractor(raw_obj)
                         tiv = type(iv)
-                        if tiv is str:
+                        if st_spec.link:
+                            inp_idx = linker.find_rule(iv, st_spec.link)[0]
+                        elif tiv is str:
                             hit = linker_exact_get(iv)
                             inp_idx = hit if hit is not None else linker_find(iv)[0]
                         elif tiv is int:
@@ -1450,8 +1456,16 @@ def _evaluate_core(
                             inp_idx = hit if hit is not None else linker_find(iv)[0]
                         else:
                             inp_idx = linker_find(iv)[0]
+                        if inp_idx is None and iv is not None and len(st.unlinked_examples) < 3:
+                            ex = str(iv)[:60]
+                            if ex not in st.unlinked_examples:
+                                st.unlinked_examples.append(ex)
                     elif 0 <= rn < n_runs and runs[rn].get("input_index") is not None:
-                        inp_idx = linker.for_run(raw_obj, st_spec.input_field, runs[rn]["input_index"])[0]
+                        inp_idx = linker.for_run(raw_obj, st_spec.input_field, runs[rn]["input_index"], st_spec.link)[0]
+                        if inp_idx is None and len(st.unlinked_examples) < 3:
+                            ex = str(st.input_extractor(raw_obj) if st.input_extractor else raw_obj.get(st.flat_input_key))[:60]
+                            if ex not in st.unlinked_examples:
+                                st.unlinked_examples.append(ex)
                 raw = raw_obj if (is_dict or isinstance(raw_obj, dict)) else {"_value": raw_obj}
                 raw_get = raw.get
 
@@ -1873,7 +1887,8 @@ def _evaluate_core(
     resolved_ri_by_scraper: dict[str, array] = {}
     good_ri_counts_by_scraper: dict[str, Counter] = {}
     best_good_per_ri: dict[int, int] = {}
-    any_scraper_good_input = bytearray(n_inputs) if track_gone else None
+    any_scraper_good_input = bytearray(n_inputs) if use_f3 else None
+    any_scraper_data_input = bytearray(n_inputs) if use_f3 else None   # some scraper returned a row that is not an error row
     any_scraper_gone_candidate = bytearray(n_inputs) if track_gone else None
     per_scraper_loop_a: dict[str, tuple] = {}
 
@@ -1920,6 +1935,22 @@ def _evaluate_core(
                         hr = hr_get(m_i)
                         if hr is not None:
                             add_f(i, hr)
+
+        if st.const_cands:
+            inp_c = st.inp_arr
+            for (fname_c, _val), lis in st.const_cands.items():
+                linked_inputs = {inp_c[li] for li in lis if inp_c[li] >= 0}
+                # one input only = constant by nature (per-input value); unlinked rows keep the old verdict
+                if len(linked_inputs) != 1:
+                    for li in lis:
+                        st.add_fake(li, f"constant_value:{fname_c}")
+            st.const_cands.clear()
+        if st.fake_map:
+            # A row that declares its own error (blocked, dead, cut by the clock) is honest, not fake: it only
+            # counts against coverage. A row that also carries real data (>= HOLLOW_MIN_FIELDS fields) keeps its verdict.
+            err_c, mask_c = st.err_arr, st.mask_arr
+            for li in [li for li in st.fake_map if err_c[li] and mask_c[li].bit_count() < HOLLOW_MIN_FIELDS]:
+                del st.fake_map[li]
 
         good_arr = bytearray(n)
         st.good_arr = good_arr
@@ -1978,6 +2009,8 @@ def _evaluate_core(
                     per_in_rows[inp] += 1
                     if track_gone and gone_m_arr[i]:
                         any_scraper_gone_candidate[inp] = 1
+            if use_f3 and 0 <= inp < n_inputs and not err_arr[i]:
+                any_scraper_data_input[inp] = 1
             is_dup = False
             if has_key:
                 kid = key_arr[i]
@@ -2013,7 +2046,7 @@ def _evaluate_core(
                 good_count += 1
                 if inp < n_inputs:
                     per_in_good[inp] += 1
-                    if track_gone:
+                    if use_f3:
                         any_scraper_good_input[inp] = 1
                 rep = rep_arr[i]
                 if covered_ba is not None and inp < n_inputs:
@@ -2121,8 +2154,32 @@ def _evaluate_core(
                 n_gone += 1
         if n_gone == 0:
             gone_input_ba = None
-    del any_scraper_good_input, any_scraper_gone_candidate
-    n_live = n_inputs - n_gone
+    # Dead inputs: no scraper got a good row AND (the pre-run check found the address dead, or at least two scrapers
+    # all returned nothing / only error rows). One scraper alone is not believed on its own word.
+    dead_ba: bytearray | None = None
+    dead_list: list[dict] = []
+    if use_f3 and any_scraper_good_input is not None:
+        check_dead = {int(k): v for k, v in ((doc.get("input_check") or {}).get("dead") or {}).items()}
+        many = len(cfg.scrapers) >= 2
+        for idx_i in range(n_inputs):
+            if any_scraper_good_input[idx_i] or (gone_input_ba is not None and gone_input_ba[idx_i]):
+                continue
+            why = check_dead.get(idx_i)
+            if why is None and many and not any_scraper_data_input[idx_i]:
+                why = "every scraper returned no rows or only error rows"
+            if why is not None:
+                if dead_ba is None:
+                    dead_ba = bytearray(n_inputs)
+                dead_ba[idx_i] = 1
+                dead_list.append({"index": idx_i, "reason": why})
+    n_dead = len(dead_list)
+    if dead_ba is not None:
+        if gone_input_ba is None:
+            gone_input_ba = bytearray(n_inputs)
+        for dl in dead_list:
+            gone_input_ba[dl["index"]] = 1
+    del any_scraper_good_input, any_scraper_gone_candidate, any_scraper_data_input
+    n_live = n_inputs - n_gone - n_dead
     req_indices = tuple(j for j, sp in enumerate(field_specs) if sp.required)
     req_linked_rates_by_scraper: dict[str, dict[str, float]] = {}
     fake_inp_counts_by_scraper: dict[str, Counter] = {}
@@ -2199,6 +2256,15 @@ def _evaluate_core(
             for i in range(n):
                 inp = inp_arr[i]
                 is_gone_row = has_gone and 0 <= inp < n_inputs and gone_input_ba[inp] == 1
+                is_dead_row = dead_ba is not None and is_gone_row and dead_ba[inp] == 1
+                if is_dead_row and not good_arr[i]:
+                    # a row on an input that is dead for everyone: left out, never fake or noise
+                    gone_tombstone_rows += 1
+                    if i in fake_map:
+                        cleared_page_gone.add(i)
+                    if err_arr[i]:
+                        error_rows -= 1
+                    continue
                 if is_gone_row:
                     s_gone_rows += 1
                     if track_gone and gone_m_arr[i]:
@@ -2254,7 +2320,8 @@ def _evaluate_core(
         if basis == "declared":
             attempted = sum(1 if r.get("input_index") is not None else n_inputs for r in my_runs) if my_runs else (n_inputs * repeats)
             cost_usd = round(s.declared_per_1k * attempted / 1000, 6)
-        duration = sum(float(r.get("duration_s") or 0) for r in my_runs)
+        duration_wall = sum(float(r.get("duration_s") or 0) for r in my_runs)
+        duration = sum(run_net_seconds(r) for r in my_runs)
         req = [fields_out[f]["value"] for f, sp in cfg.fields.items() if sp.required and fields_out[f]["value"] is not None]
         req_min_linked = (
             min(cnt / linked_non_gone for cnt in req_linked_valid)
@@ -2295,6 +2362,8 @@ def _evaluate_core(
         }
         if lat_stats is not None:
             speed_out["latency_s"] = lat_stats
+        if duration_wall - duration > 0.0005:
+            speed_out["platform_overhead_s"] = round(duration_wall - duration, 3)   # wall clock minus Apify's own run time: not charged to speed
 
         # Free arrays no longer needed for this scraper (mask/filler/chosen/rep freed after fields_f3)
         st.run_arr = array("i")
@@ -2383,6 +2452,21 @@ def _evaluate_core(
             s_dict["required_min_linked"] = req_min_linked
             if n > 0 and st.throttled_429_rows > 0:
                 s_dict["throttled_429_rate"] = st.throttled_429_rows / n
+        notes = []
+        ln = link_note(n, linked_count, st.unlinked_examples, bool(s.link))
+        if ln:
+            notes.append(ln)
+        if s.kind == "apify" and s.per_input and len(my_runs) > 1:
+            notes.append("one Apify run per input: speed is measured on each run's own start-to-finish time (the queue, "
+                         "polling and download are left out); the container start inside the run is still counted")
+        if n_dead:
+            notes.append(f"{n_dead} input(s) dead for everyone were left out of coverage (see inputs.dead in report.json)")
+        if notes:
+            s_dict["notes"] = notes
+        max_rows_in = max(per_in_rows) if len(per_in_rows) else 0
+        if n < SCALE_MIN_ROWS or max_rows_in < SCALE_MIN_ROWS_PER_INPUT:
+            s_dict["scale"] = {"tested": False, "inputs": n_inputs, "rows": n, "max_rows_per_input": max_rows_in,
+                               "line": f"not tested at scale ({n_inputs} inputs, max {max_rows_in} rows per input)"}
         scrapers_out[s.name] = s_dict
         rl_info = (doc.get("rate_limited") or {}).get(s.name)
         if rl_info is not None:
@@ -3232,6 +3316,10 @@ def _evaluate_core(
             "count": n_gone,
             "share": round(n_gone / n_inputs, 6) if n_inputs else 0.0,
         }
+        if dead_list:
+            out["inputs_dead"] = {"count": n_dead, "share": round(n_dead / n_inputs, 6) if n_inputs else 0.0,
+                                  "items": dead_list[:50],
+                                  "note": "left out of coverage: dead for everyone (checked before the run, or every scraper failed)"}
     if paired_ab:
         out["paired_ab"] = paired_ab
     if drift_out:

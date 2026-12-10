@@ -9,6 +9,21 @@ A scraper is any program that prints JSON, or an actor on Apify.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.svg" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
 
+## What's new in 3.1.1
+
+Fixes from testing 34 real tools. The main grade formula does not change.
+
+- **Dead inputs are checked first.** URL inputs are looked at once before the run (`[bench] check_inputs`, on by default);
+  dead ones, and inputs where two or more scrapers returned nothing, leave coverage and are listed under `inputs.dead`.
+- **Rows that find no input are loud.** More than 10% unlinked rows adds a warning to the report, the CLI summary and
+  `report.md`, with examples. New per-scraper option `link = "prefix" | "contains" | "regex:<pattern>"`.
+- **Declared error rows are not fake.** A row with an `error` field and almost nothing else counts against coverage only.
+- **A value constant across inputs** is still fake; one constant inside a single input (a name on all its reviews) is not.
+- **Speed is net of the platform start**: measured on the platform's own run time, with the difference reported.
+- **A "not tested at scale" line** for tests under 1,000 rows, so a small test is not read as a large one.
+- `grade.txt` next to `report.json` (the summary lines, for scripts), and a bare number such as a car model `530`
+  is no longer read as an HTTP error.
+
 ## What's new in 3.1
 
 - **Grades by what you need.** Next to the main grade, three fixed profiles: `strict` (accuracy first: 2% fake rows is

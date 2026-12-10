@@ -16,7 +16,7 @@ from .fields import check, is_filler, is_url
 from .link import norm_text, norm_url
 from .runners.apify import APIFY_COST_BASES
 from .stats import latency_percentiles, wilson_ci
-from .util import get_path
+from .util import get_path, link_note, run_net_seconds
 
 CONSTANT_SHARE = 0.30        # one value on more than 30% of rows
 CONSTANT_MIN_ROWS = 10       # ... only judged from this many rows on
@@ -186,6 +186,7 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
     by_run = defaultdict(list)
     for v in views:
         by_run[v.run].append(v)
+    const_cands: dict[tuple[str, str], list[RowView]] = {}
     for run_idx, run_views in by_run.items():
         # Corroborated weak-title hits only fire if the same block title repeats across >=3 inputs and >=5% of run rows.
         if run_idx in deferred_weak_title:
@@ -212,9 +213,9 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
             vals = [x for x in vals if len(x) >= LONG_TEXT]
             for val, n in Counter(vals).most_common(1):
                 if n > CONSTANT_SHARE * len(run_views) and n > 1:
-                    for v in run_views:
-                        if isinstance(v.values.get(f), str) and norm_text(v.values[f]) == val:
-                            v.fake.append(f"constant_value:{f}")
+                    # judged across inputs once all runs are seen: a value constant inside one input is honest
+                    const_cands.setdefault((f, val), []).extend(
+                        v for v in run_views if isinstance(v.values.get(f), str) and norm_text(v.values[f]) == val)
         if detail:
             title = next((f for f in TITLE_FIELDS if f in cfg.fields), None)
             if title:
@@ -243,6 +244,11 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
                         if not distinct_other:
                             for v in rows_by_title[t]:
                                 v.fake.append(f"repeated_title:{title}")
+    for (f, _val), cand_views in const_cands.items():
+        # one input only = constant by nature (a hotel name on all its reviews); unlinked rows keep the old verdict
+        if len({v.input_index for v in cand_views if v.input_index is not None}) != 1:
+            for v in cand_views:
+                v.fake.append(f"constant_value:{f}")
 
 
 def mark_hollow(cfg: Config, views: list[RowView]) -> None:
@@ -288,6 +294,8 @@ def mark_good(cfg: Config, views: list[RowView]) -> None:
                 v.duplicate = k in seen
                 seen.add(k)
         v.error_row = any(not is_filler(v.raw.get(k)) for k in ERROR_KEYS)
+        if v.error_row and v.fake and sum(1 for ok, _ in v.valid.values() if ok) < HOLLOW_MIN_FIELDS:
+            v.fake = []   # a declared error row is honest, not fake (a row that also carries real data keeps its verdict)
         v.good = (v.input_index is not None and not v.fake and not v.duplicate
                   and (not cfg.bench.key or v.key is not None)
                   and all(v.valid[f][0] for f in required))
@@ -364,7 +372,8 @@ def measure_scraper(
     if basis == "declared":
         attempted = sum(1 if r.get("input_index") is not None else n_inputs for r in my_runs) if my_runs else (n_inputs * repeats)
         cost_usd = round(scraper.declared_per_1k * attempted / 1000, 6)
-    duration = sum(float(r.get("duration_s") or 0) for r in my_runs)
+    duration_wall = sum(float(r.get("duration_s") or 0) for r in my_runs)
+    duration = sum(run_net_seconds(r) for r in my_runs)
     unique_good = len(good)
     req = [fields_out[f]["value"] for f, s in cfg.fields.items() if s.required and fields_out[f]["value"] is not None]
     # per input: in how many repeats it was resolved, its good rows, honest errors, run time (one-run-per-input scrapers)
@@ -414,6 +423,8 @@ def measure_scraper(
     }
     if lat_stats is not None:
         speed_out["latency_s"] = lat_stats
+    if duration_wall - duration > 0.0005:
+        speed_out["platform_overhead_s"] = round(duration_wall - duration, 3)
     cov_m = ratio(covered_n, n_inputs * repeats)
     cov_m["wilson_95"] = wilson_ci(covered_n, n_inputs * repeats)
     gr_m = ratio(unique_good, rows_total - error_rows)
@@ -461,9 +472,10 @@ def measure_all(cfg: Config, runs: list[dict], rows: list[dict]) -> dict:
         if s and s.input_field and isinstance(r["row"], dict):
             # link again with today's rules, so old runs gain from linker fixes
             if not s.per_input:
-                r = {**r, "input_index": linker.find(get_path(r["row"], s.input_field))[0]}
+                val = get_path(r["row"], s.input_field)
+                r = {**r, "input_index": (linker.find_rule(val, s.link) if s.link else linker.find(val))[0]}
             elif 0 <= r["run"] < len(runs) and runs[r["run"]].get("input_index") is not None:
-                r = {**r, "input_index": linker.for_run(r["row"], s.input_field, runs[r["run"]]["input_index"])[0]}
+                r = {**r, "input_index": linker.for_run(r["row"], s.input_field, runs[r["run"]]["input_index"], s.link)[0]}
         by_scraper[r["scraper"]].append(r)
     detail = cfg.bench.mode == "detail"
     views_all = {}

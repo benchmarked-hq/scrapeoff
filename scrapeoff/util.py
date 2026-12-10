@@ -154,3 +154,32 @@ def canonical_json(obj: Any) -> str:
 def sha256_of(obj: Any) -> str:
     data = obj if isinstance(obj, (bytes, bytearray)) else canonical_json(obj).encode("utf-8")
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def run_net_seconds(run: dict) -> float:
+    """Seconds a run really worked: Apify's startedAt -> finishedAt when both are known and fit inside the wall clock,
+    else the wall clock (`duration_s`). The wall clock also holds queueing, polling and the dataset download."""
+    wall = float(run.get("duration_s") or 0)
+    a, b = run.get("started_at"), run.get("finished_at")
+    if not (a and b):
+        return wall
+    try:
+        from datetime import datetime
+        t0 = datetime.fromisoformat(str(a).replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(str(b).replace("Z", "+00:00"))
+        net = (t1 - t0).total_seconds()
+    except ValueError:
+        return wall
+    return net if 0 < net <= wall else wall
+
+
+def link_note(rows: int, linked: int, examples: list, has_rule: bool) -> str | None:
+    """A loud sentence when many rows could not be tied to an input (they count as noise and drag coverage down)."""
+    if rows < 10 or linked >= 0.9 * rows:
+        return None
+    lost = rows - linked
+    ex = ", ".join(f'"{e}"' for e in examples)
+    hint = ("the `link` rule found no input for them" if has_rule
+            else 'set `link = "prefix"`, `"contains"` or `"regex:<pattern>"` on the scraper')
+    return (f"{lost} of {rows} rows ({lost * 100 // rows}%) could not be linked to an input, so they count as noise and "
+            f"coverage drops; {hint}" + (f". Values of input_field not found: {ex}" if ex else ""))

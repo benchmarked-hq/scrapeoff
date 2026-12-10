@@ -354,7 +354,7 @@ def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool
     if len(s) < 3:
         return None
     if s[0] not in " \t\r\n{[<":
-        if s.isdigit() and len(s) != 3:
+        if s.isdigit():
             return None
         t = s
     else:
@@ -363,7 +363,7 @@ def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool
         t = unwrap(s)
         if len(t) < 3:
             return None
-        if t.isdigit() and len(t) != 3:
+        if t.isdigit():
             return None
     window = t if len(t) <= SCAN_ALL else t[:SCAN_HEAD]
     need_phrase_scan = True
@@ -393,17 +393,17 @@ def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool
         if not has_sp:
             if len(t) <= (_MAX_WHOLE_LEN + 8 if "_" in t else _MAX_SINGLE_WHOLE_LEN + 8):
                 n = _norm(t)
-                if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+                if (n in WHOLE and not n.isdigit()) or (len(n) <= 20 and ("4" in n or "5" in n) and not n.isdigit() and CODE_RX.fullmatch(n)):
                     return "weak", t.strip()
         else:
             n = _norm(t)
-            if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+            if (n in WHOLE and not n.isdigit()) or (len(n) <= 20 and ("4" in n or "5" in n) and not n.isdigit() and CODE_RX.fullmatch(n)):
                 return "weak", t.strip()
             pieces = _PIECES.split(t)
             if len(pieces) > 1:
                 for piece in pieces:
                     n = _norm(piece)
-                    if n in WHOLE or (len(n) <= 20 and ("4" in n or "5" in n) and CODE_RX.fullmatch(n)):
+                    if (n in WHOLE and not n.isdigit()) or (len(n) <= 20 and ("4" in n or "5" in n) and not n.isdigit() and CODE_RX.fullmatch(n)):
                         return "weak", piece.strip()
     return None
 
@@ -422,7 +422,7 @@ def make_checker(extra_rx=None, cache_limit: int = 256_000):
             return None
         c0 = s[0]
         if c0 not in " \t\r\n{[<":
-            if ls != 3 and s.isdigit():
+            if s.isdigit():   # a bare number (a car model 530, a year) is data, not an error page: needs words like "HTTP 503"
                 return None
             key = s if ls <= SCAN_ALL else (True, s[:SCAN_HEAD])
         else:

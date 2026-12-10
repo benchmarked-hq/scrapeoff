@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.1.1 (10 Dec 2026)
+
+Fixes from testing 34 real tools alone.
+
+### Fixed
+
+- **Rows that find no input are loud.** More than 10% of rows unlinked now adds a warning to `scrapers.<name>.notes`, to the CLI summary and to `report.md`, with example values. New scraper option **`link = "prefix" | "contains" | "regex:<pattern>"`** ties a value like `iphone | pl` to the input `iphone`.
+- **Declared error rows are not fake.** A row with an `error` field and fewer than 3 valid fields is no longer marked hollow, constant or block text; it counts against coverage only.
+- **`constant_value` across inputs.** A value constant inside one input (a name on all its reviews) is no longer fake; the same value across two or more inputs still is.
+- **Speed is measured on Apify's own run time** (`startedAt` to `finishedAt`) instead of the client's wall clock; the difference is reported as `speed.platform_overhead_s`. Per-input Apify runs get a note.
+- **A bare number is data, not an error page.** Car models `530`, `520`, `508` were read as HTTP 5xx; now a number alone is never a block (`HTTP 503`, `503 Service Unavailable` still are).
+
+### Added (round 2)
+
+- **Dead inputs.** `[bench] check_inputs = true` (default): URL inputs are looked at once before the run; dead ones (404/410/no DNS/timeout twice), and inputs where at least two scrapers returned nothing or only error rows, leave coverage and are listed under `inputs.dead`. New `scrapeoff/inputcheck.py`.
+- **"Not tested at scale"** line (`scale` per scraper, CLI, `report.md`) for tests under 1,000 rows or under 200 rows on every input; docs for a hand-made scale probe.
+
+### Added
+
+- `grade.txt` next to `report.json`: the summary lines, for scripts that wait on a run.
+- Config warning for an Apify scraper that runs once per input and has no `input_field`.
+- Docs: batch mode and the realtime fit, `link`, speed, error rows (`docs/config.md`).
+
 ## 3.1.0 (10 Dec 2026)
 
 Adds **fit grades by profile** (`strict`, `realtime`, `bulk`) alongside the canonical Formula 3 grade. The main

@@ -77,6 +77,16 @@ def cmd_run(a) -> int:
             return 2
     from .breaker import RunJournal
     from .runners.command import CommandRunner
+    input_check = None
+    if cfg.bench.check_inputs:
+        from .inputcheck import check_inputs, is_url
+        n_urls = sum(1 for i in cfg.inputs if is_url(i.value))
+        if n_urls:
+            _say(f"checking {n_urls} URL inputs (HEAD, 10 s, 4 at a time); turn off with check_inputs = false")
+            dead = check_inputs([i.value for i in cfg.inputs])
+            input_check = {"checked": n_urls, "dead": {str(k): v for k, v in sorted(dead.items())}}
+            for k, v in sorted(dead.items()):
+                _say(f"  dead input: {cfg.inputs[k].value[:80]} ({v})")
     out = Path(a.out)
     try:   # before any scraper runs: a bad --out must not cost a whole test
         out.mkdir(parents=True, exist_ok=True)
@@ -128,6 +138,8 @@ def cmd_run(a) -> int:
     }
     if res.rate_limited:
         doc["rate_limited"] = res.rate_limited
+    if input_check:
+        doc["input_check"] = input_check
     rows_path = out / ROWS_FILE
     if secret_in_rows:
         # Never discard a finished (possibly paid) run: stream-redact secrets and save raw runs/rows without report.json.
@@ -236,6 +248,7 @@ def read_doc(out: Path) -> dict:
                "budget_usd": (rep.get("money") or {}).get("budget_usd"),
                "spent_usd": (rep.get("money") or {}).get("spent_usd"),
                "interrupted": rep.get("interrupted", False),
+               "input_check": rep.get("input_check"),
                "runs": [{k: v for k, v in r.items() if k not in ("index", "rows_fingerprint")} for r in runs_raw],
                "_rows_file_fp": (rep.get("rows_file") or {}).get("fingerprint"),
                "_run_fps": run_fps if len(run_fps) == len(runs_raw) else None}
@@ -278,6 +291,10 @@ def _summary(rep: dict) -> str:
         fit_part = f" fit {fit_txt}" if fit_txt else ""
         lines.append(f"{n}: {disp} ({score_txt}){ax_part}{fit_part}, coverage {s['coverage']['value']}, {cost}"
                      + ("" if g["letter"] else f"; {g['reason']}"))
+        for note in s.get("notes") or []:
+            lines.append(f"  WARNING {n}: {note}")
+        if (s.get("scale") or {}).get("line"):
+            lines.append(f"  note {n}: {s['scale']['line']}; to try a big run by hand see docs/config.md, \"Scale probe\"")
     return "\n".join(lines)
 
 

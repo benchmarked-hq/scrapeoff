@@ -88,6 +88,7 @@ inputs = "urls.txt"
 mode = "detail"
 key = "url"
 repeats = 1
+check_inputs = false
 repeat_delay_s = 0
 
 [fields]

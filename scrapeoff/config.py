@@ -65,6 +65,7 @@ class ScraperSpec:
     command: list[str] | None = None
     input: Any = None              # template; placeholders substituted per run
     input_field: str | None = None
+    link: str | None = None        # how input_field's value finds its input: "prefix", "contains" or "regex:<pattern>" (default: exact/normalized/unique-containment)
     map: dict[str, str] = field(default_factory=dict)
     rows: str | None = None
     declared_per_1k: float | None = None
@@ -109,6 +110,7 @@ class BenchSpec:
     breaker_consecutive_429: int = 10
     speed_class: str = "none"
     gone_when: list[dict[str, Any]] = field(default_factory=list)
+    check_inputs: bool = True      # before a run: look at every URL input once; dead ones (404/410/no DNS/timeout twice) leave coverage
 
 
 @dataclass
@@ -263,6 +265,19 @@ def _field(name: str, spec: Any) -> FieldSpec:
     return f
 
 
+def _check_link(rule: str, where: str) -> None:
+    """A `link` rule is `prefix`, `contains`, or `regex:<pattern>` (the first group, or the whole match, is looked up as the input)."""
+    if rule in ("prefix", "contains"):
+        return
+    if rule.startswith("regex:") and len(rule) > 6:
+        try:
+            re.compile(rule[6:])
+        except re.error as e:
+            raise ConfigError(f"{where}: link regex is not valid: {e}")
+        return
+    raise ConfigError(f"{where}: link must be `prefix`, `contains`, or `regex:<pattern>`, not `{rule}`")
+
+
 def _scraper(i: int, s: Any) -> ScraperSpec:
     where = f"[[scraper]] #{i + 1}"
     if not isinstance(s, dict):
@@ -271,7 +286,7 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
         s,
         {"name", "runner", "apify", "command", "input", "input_field", "map", "rows", "cost", "memory_mb", "build",
          "output_file", "format", "protocol", "url", "method", "headers", "json_body", "body", "extract_path",
-         "content_field", "concurrency", "rate_limit_rps"},
+         "content_field", "concurrency", "rate_limit_rps", "link"},
         where,
     )
     name = _need(s, "name", where, str).strip()
@@ -323,12 +338,16 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
         raise ConfigError(f"{where}: protocol must be `jsonl-stream`, not `{protocol}`")
     spec = ScraperSpec(
         name=name, kind=kind,
-        input_field=_opt(s, "input_field", where, str), map=dict(m), rows=_opt(s, "rows", where, str),
+        input_field=_opt(s, "input_field", where, str), link=_opt(s, "link", where, str), map=dict(m), rows=_opt(s, "rows", where, str),
         declared_per_1k=declared, memory_mb=_opt(s, "memory_mb", where, int), build=_opt(s, "build", where, str),
         format=fmt.lower() if fmt is not None else None,
         protocol=protocol,
         http_cost=http_cost,
     )
+    if spec.link is not None:
+        _check_link(spec.link, where)
+        if not spec.input_field:
+            raise ConfigError(f"{where}: link needs input_field (the field whose value is matched to an input)")
     if kind == "apify":
         spec.actor = _need(s, "apify", where, str).strip()
         if not spec.actor:
@@ -489,7 +508,7 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         b,
         {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel",
          "sla_s", "shuffle", "seed", "breaker_window", "breaker_min_pages", "breaker_fail_rate",
-         "breaker_consecutive_429", "speed_class", "gone_when"},
+         "breaker_consecutive_429", "speed_class", "gone_when", "check_inputs"},
         "[bench]",
     )
     speed_class = _opt(b, "speed_class", "[bench]", str, "none")
@@ -514,6 +533,7 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         breaker_consecutive_429=_opt(b, "breaker_consecutive_429", "[bench]", int, 10),
         speed_class=speed_class,
         gone_when=_gone_when(b.get("gone_when")),
+        check_inputs=_opt(b, "check_inputs", "[bench]", bool, True),
     )
     if bench.mode not in MODES:
         raise ConfigError(f"[bench] mode must be `detail`, `list`, or `page`, not `{bench.mode}`")
@@ -554,6 +574,9 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
     if bench.repeats > 1 and bench.repeat_delay_s == 0:
         cfg.warnings.append("repeat_delay_s = 0: caches can make stability and speed look better than they are")
     for s in scrapers:
+        if s.kind == "apify" and s.per_input and not s.input_field:
+            cfg.warnings.append(f"scraper \"{s.name}\": one Apify run per input and no input_field, so it cannot be tested in "
+                                f"one batch (slower and costlier); if its rows name their input, set input_field")
         if not s.input_field and not s.per_input:   # 9 Dec outsider test: this was a warning and gave a silent F
             raise ConfigError(f"scraper \"{s.name}\": runs once for all inputs, so set input_field = \"<the field of a row "
                               f"that names its input>\" (e.g. the id or URL you passed in); without it no row can be "

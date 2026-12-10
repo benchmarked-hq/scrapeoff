@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scrapeoff"
-version = "3.1.0"
+version = "3.1.1"
 description = "Put your scrapers in a scrapeoff: run them on the same inputs and measure cost, coverage, fields, fake rows and stability."
 readme = "README.md"
 license = {text = "MIT"}

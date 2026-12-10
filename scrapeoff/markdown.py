@@ -60,6 +60,12 @@ def render_markdown(rep: dict, *, base_dir=None, inputs_view=None) -> str:
             cells = cells[:2] + extra_cells + cells[2:]
         out.append(_row(cells))
     for n in names:
+        for note in _l(_d(_d(rep.get("scrapers")).get(n)).get("notes")):
+            out += ["", f"> **Warning, {cell(n)}**: {cell(note)}"]
+        sc_line = _d(_d(_d(rep.get("scrapers")).get(n)).get("scale")).get("line")
+        if sc_line:
+            out += ["", f"> Note, {cell(n)}: {cell(sc_line)}."]
+    for n in names:
         raw_in = _d(_d(rep.get("scrapers")).get(n)).get("inputs")
         if hasattr(raw_in, "unresolved_summary"):
             bad_n, bad_top = raw_in.unresolved_summary(UNRESOLVED_CAP)

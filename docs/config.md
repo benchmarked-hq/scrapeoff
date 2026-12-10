@@ -85,6 +85,7 @@ Exactly one of `apify`, `command` or `runner = "http"`.
 | `input` | Apify | the actor's input, as a table, with placeholders |
 | `memory_mb`, `build` | Apify | run memory and build tag, sent to Apify |
 | `input_field` | both | the field in each row that says which input it answers (an id, a URL, a search term). Not needed when the scraper runs once per input |
+| `link` | both | how `input_field`'s value finds its input when it is not the input itself: `"prefix"` (`iphone | pl` answers `iphone`), `"contains"` (the input appears inside the value, longest input wins) or `"regex:<pattern>"` (the first group, or the whole match, is looked up). Needs `input_field`. Without it: exact, normalized, then a unique containment of 4+ characters. If many rows still find no input, the report shows a warning under the scraper (`notes`) |
 | `map` | both | our field name = the scraper's path, with dots for nested values: `{ title = "software.name" }`. A field not in `map` is read under its own name |
 | `rows` | both | path to the rows when they sit deeper in the output, e.g. `data.items` |
 | `cost` | command, http | `{ declared_per_1k = 0.20 }`: your own price per 1,000 inputs tried. Shown in the report as `declared`, never on the badge. Not allowed on Apify scrapers: their cost is read from billing. HTTP scrapers can meter it instead (below) |
@@ -230,3 +231,18 @@ keep the truth file next to `report.json` too, where `optimize` looks for it (wi
 
 `scrapeoff init --from sample.json` reads one scraper's output (JSON or JSONL) and writes a starting `scrapeoff.toml`:
 fields, types, a key and `required` guesses. Check the types, write `inputs.txt`, then add the second scraper.
+
+
+## Things to know (3.1.1)
+
+- **Rows that name no input** (`input_field` missing) force one Apify run per input: slower and costlier. Put the input in every row of your actor and set `input_field`; scrapeoff warns when an Apify scraper runs per input without it.
+- **Batch mode and the realtime fit.** A batch scraper (one run for all inputs) has no per-input time, so `p95` is unmeasured and the **realtime** fit grade is capped at C (`p95 unmeasured`). Only `fit.realtime` is affected; the canonical grade, `strict` and `bulk` are not.
+- **Speed** uses Apify's own start-to-finish time per run (`startedAt` to `finishedAt`); queueing, polling and downloading are left out and shown as `speed.platform_overhead_s`. The container start inside the run still counts.
+- **Declared error rows** (`error`, `errorMessage`, `errors`) are not fake: they count against coverage only (unless the row also carries real data).
+- **`constant_value`** is judged across inputs: a value that is constant inside one input (a hotel name on all its reviews) is fine.
+- Every report also writes `grade.txt`, the same lines as the CLI summary, for scripts that wait on a run.
+- **Dead inputs (`check_inputs`, default `true`).** Before a run, every URL input is looked at once (`HEAD`, then a 2 KB `GET` if `HEAD` is refused; 10 s; 4 at a time). Dead = 404 or 410, a name that does not resolve, or a timeout twice. A site that answers 403 or 500 is alive (it blocks) and stays in. The result is saved as `input_check` in `report.json`. After grading, an input is **dead for everyone** when no scraper got a good row and the check found it dead, or at least two scrapers all returned no rows or only error rows. Such inputs leave coverage for every scraper and are listed under `inputs.dead` (with a note). A single scraper is never believed on its own word: alone, it needs the check. Turn off with `check_inputs = false` under `[bench]`.
+
+## Scale probe (by hand)
+
+A report with fewer than 1,000 rows, or fewer than 200 rows on every input, says `not tested at scale (N inputs, max M rows per input)`. scrapeoff never starts a big run by itself. To probe scale: make a second config with **one big input** (the one that returns the most rows), `repeats = 1`, `timeout_s` set to the real time limit you will use in production, and a `--max-cost` you accept; run it once and read `coverage` and `rows.returned`. A tool that gives 100% on 20 small inputs can still return 0 rows when one slow page holds a whole batch.

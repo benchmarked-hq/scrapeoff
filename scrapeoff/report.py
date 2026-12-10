@@ -671,6 +671,8 @@ def build_from_eval(cfg: Config, doc: dict, rows_fp: str, row_count: int, run_fp
                     "file": INPUTS_FILE, "file_fingerprint": inputs_file_fp}
     if m.get("inputs_gone") is not None:
         inputs_block["gone"] = m["inputs_gone"]
+    if m.get("inputs_dead"):
+        inputs_block["dead"] = m["inputs_dead"]
     bench_block = {"name": b.name, "mode": b.mode, "key": b.key, "repeats": b.repeats,
                    "repeat_delay_s": b.repeat_delay_s, "timeout_s": b.timeout_s}
     if b.speed_class != "none":
@@ -709,6 +711,8 @@ def build_from_eval(cfg: Config, doc: dict, rows_fp: str, row_count: int, run_fp
         body["drift"] = m["drift"]
     if m.get("page"):
         body["page"] = m["page"]
+    if doc.get("input_check"):
+        body["input_check"] = doc["input_check"]
     ev_blob = None
     if evidence_items:
         from .evidence import build_evidence_blob, summarize_evidence_for_report
@@ -735,6 +739,8 @@ def doc_from_report(rep: dict) -> dict:
     out = {"runs": rep.get("runs", []), "interrupted": rep.get("interrupted", False)}
     if rl:
         out["rate_limited"] = rl
+    if rep.get("input_check"):
+        out["input_check"] = rep["input_check"]
     return out
 
 
@@ -789,8 +795,10 @@ def write_all(rep: dict, out: Path, rows_blob: bytes | None = None, env=None,
     from .markdown import render_markdown
     inp_blob = inputs_blob if inputs_blob is not None else getattr(rep, "_inputs_blob", None)
     ev_blob = getattr(rep, "_evidence_blob", None)
+    from .cli import _summary
     files: dict[str, str | bytes] = {"report.json": dumps(rep), "report.html": render_html(rep),
-                                     "report.md": render_markdown(rep)}
+                                     "report.md": render_markdown(rep),
+                                     "grade.txt": _summary(rep) + "\n"}   # the grade in plain lines, for scripts that wait on a run
     for name, stem in badge_stems(rep["scrapers"]).items():
         files[f"{stem}.svg"] = badge_svg(rep, name)
         files[f"{stem}.json"] = json.dumps(badge_json(rep, name), ensure_ascii=False) + "\n"

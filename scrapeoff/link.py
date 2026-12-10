@@ -95,6 +95,9 @@ class Linker:
         if same_as_exact:
             # All inputs are already normalized: share one dict to halve Linker memory on 100k inputs
             self.normal = self.exact
+        self._rule_cache: dict[tuple[str, str], tuple[int | None, str]] = {}
+        self._rule_rx: dict[str, re.Pattern] = {}
+        self._by_len: list[tuple[str, int]] | None = None
         self._idx_built = False
         self._by_anchor: dict[str, list[tuple[str, int]]] = {}
         self._by_token: dict[str, list[tuple[str, int]]] = {}
@@ -127,12 +130,52 @@ class Linker:
         self._no_token_cands = no_tok
         self._idx_built = True
 
-    def for_run(self, row: dict, input_field: str | None, run_input: int) -> tuple[int | None, str]:
+    def find_rule(self, value, rule: str) -> tuple[int | None, str]:
+        """Link by a scraper's own `link` rule (`prefix`, `contains`, `regex:<pattern>`); if the rule finds nothing, the normal search runs."""
+        if value is None or value == "" or isinstance(value, (dict, list)):
+            return None, "no_value"
+        key = (rule, value if type(value) is str else str(value))
+        hit = self._rule_cache.get(key)
+        if hit is None:
+            hit = self._find_rule(key[1], rule)
+            if len(self._rule_cache) < 200_000:
+                self._rule_cache[key] = hit
+        if hit[0] is not None:
+            return hit
+        return self.find(value)
+
+    def _find_rule(self, s: str, rule: str) -> tuple[int | None, str]:
+        if rule.startswith("regex:"):
+            rx = self._rule_rx.get(rule)
+            if rx is None:
+                rx = self._rule_rx[rule] = re.compile(rule[6:])
+            m = rx.search(s)
+            if not m:
+                return None, "none"
+            part = m.group(1) if rx.groups else m.group(0)
+            if part is None:
+                return None, "none"
+            idx, how = self.find(part)
+            return idx, ("rule" if idx is not None else how)
+        if self._by_len is None:
+            self._by_len = sorted(self.normal.items(), key=lambda kv: -len(kv[0]))
+        n = norm_text(s)
+        for cand, i in self._by_len:
+            if not cand:
+                continue
+            if rule == "prefix":
+                if n.startswith(cand) and (len(n) == len(cand) or not n[len(cand)].isalnum()):
+                    return i, "rule"
+            elif cand in n:
+                return i, "rule"
+        return None, "none"
+
+    def for_run(self, row: dict, input_field: str | None, run_input: int, rule: str | None = None) -> tuple[int | None, str]:
         """A run made for one input: its rows answer that input, unless the row itself names another one.
         (Found 9 Dec 2026: a scraper given one app's page returned a different app; it counted as resolved.)"""
         if not input_field:
             return run_input, "run"
-        idx, how = self.find(get_path(row, input_field))
+        idx, how = self.find_rule(get_path(row, input_field), rule) if rule else self.find(get_path(row, input_field))
         if how in ("no_value", "ambiguous"):
             return run_input, "run"
         if idx == run_input:
@@ -229,23 +272,24 @@ class Linker:
             return hits.pop(), "contains"
         return None, "none"
 
-    def iter_link(self, rows: list, input_field: str | None, run_input: int | None = None):
+    def iter_link(self, rows: list, input_field: str | None, run_input: int | None = None, rule: str | None = None):
         for row in rows:
             if not isinstance(row, dict):
                 yield Linked({"_value": row}, run_input, "run" if run_input is not None else "not_object")
                 continue
             if run_input is not None:
-                idx, how = self.for_run(row, input_field, run_input)
+                idx, how = self.for_run(row, input_field, run_input, rule)
                 yield Linked(row, idx, how)
                 continue
             if not input_field:
                 yield Linked(row, None, "no_input_field")
                 continue
-            idx, how = self.find(get_path(row, input_field))
+            value = get_path(row, input_field)
+            idx, how = self.find_rule(value, rule) if rule else self.find(value)
             yield Linked(row, idx, how)
 
-    def link(self, rows: list, input_field: str | None, run_input: int | None = None) -> list[Linked]:
-        return list(self.iter_link(rows, input_field, run_input))
+    def link(self, rows: list, input_field: str | None, run_input: int | None = None, rule: str | None = None) -> list[Linked]:
+        return list(self.iter_link(rows, input_field, run_input, rule))
 
 
 def flatten_items(items: list, rows_path: str | None) -> list:

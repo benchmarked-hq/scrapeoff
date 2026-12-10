@@ -172,12 +172,12 @@ def run_bench(cfg: Config, max_cost_usd: float, apify: ApifyRunner | None = None
         row_cnt = len(rows)
         if row_writer is not None:
             res.link_stats[run_idx] = row_writer.write_run(
-                run_idx, r.scraper, r.repeat, linker.iter_link(rows, s.input_field, idx)
+                run_idx, r.scraper, r.repeat, linker.iter_link(rows, s.input_field, idx, s.link)
             )
             r.rows = []
             del rows, raw_rows
         else:
-            res.linked[run_idx] = linker.link(rows, s.input_field, idx)
+            res.linked[run_idx] = linker.link(rows, s.input_field, idx, s.link)
         if not from_resume:
             log(f"  -> {r.status}, {row_cnt} rows, {r.cost.get('usd', '-')} $ (first read)"
                 + (f", error: {r.error[:160]}" if r.error else ""))

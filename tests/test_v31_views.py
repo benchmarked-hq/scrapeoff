@@ -165,9 +165,9 @@ cost = { declared_per_1k = 0 }
 
     def test_version_is_310_in_cli_and_pyproject(self):
         proc = subprocess.run([sys.executable, "-m", "scrapeoff", "--version"], capture_output=True, text=True, check=True)
-        self.assertEqual(proc.stdout.strip(), "scrapeoff 3.1.0")
+        self.assertEqual(proc.stdout.strip(), "scrapeoff 3.1.1")
         pyp = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyp["project"]["version"], "3.1.0")
+        self.assertEqual(pyp["project"]["version"], "3.1.1")
 
 
 if __name__ == "__main__":
