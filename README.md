@@ -12,7 +12,7 @@ Why: scrapers break quietly (a block page saved as a row, a field that turned em
 
 How a run goes:
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-light.svg" alt="How a scrapeoff run works: the same inputs go to every scraper, falseok reads every row, and the run ends in a report, an A to F grade and a CI exit code"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-light.png" alt="How scrapeoff works in three steps: list your scrapers in one small file, run them side by side on the same inputs twice, then every row is read and graded A to F with a badge and a report"></picture>
 
 ## What's new in 3.1.1
 
@@ -51,6 +51,8 @@ Fixes from testing 34 real tools. The main grade formula does not change.
   sits next to the score.
 - **Old numbers on demand**: `[grade] formula = 2` or `--formula 2` gives the 2.x grade byte for byte. The GitHub
   Action `@v2` installs 3.1; `@v1` stays on 2.0.0.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/judge-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/judge-light.png" alt="One weak round sinks the whole score: 2% fake rows turn a perfect A into a C; next to it the six sub-grades and the strict, realtime and bulk fit grades of the official Hacker News API on 100,000 posts"></picture>
 
 ## What's new in 2.0
 
@@ -265,7 +267,7 @@ Key measure rules:
 
 Fake rows, caught as they stream past (224 of 225 on a set built after the rules were frozen, 1 false alarm in 4,145 real rows):
 
-<picture><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/stream-dark.png" alt="99.6% of fake rows caught: a stream of real and fake rows passes a scanner beam"></picture>
+<picture><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/stream-dark.png" alt="99.6% of fake rows caught: the row Just a moment... is called FAKE, caught by its block phrase"></picture>
 
 The exact rules: [docs/measures.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/measures.md). How two values are compared (number tolerance, currencies,
 tracking parameters in URLs, dates): [docs/agreement.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/agreement.md).
@@ -288,6 +290,10 @@ billed by a platform (Apify), never when it was declared.
 `scrapeoff badge report.json [--endpoint] [--out folder]` writes them again from a report.
 
 ## In CI
+
+An example week with the GitHub Action: on Saturday the site adds a login wall, the rows come back as login pages, the grade falls to D and the job fails until someone fixes it.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/rematch-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/rematch-light.png" alt="An example week of nightly runs: A from Monday to Friday, D on Saturday and Sunday after a login wall, A again on Monday; the CI log of Saturday ends in FAIL my-scraper: grade D, needs B or better, and the README badge shows D"></picture>
 
 ```bash
 scrapeoff check scrapeoff-report/report.json --min-grade B --baseline last/report.json
