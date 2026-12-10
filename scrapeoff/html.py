@@ -499,8 +499,9 @@ def _inspector(rep: dict, names: list[str], inputs_view=None) -> str:
         st = item.get("status")
         st_chip = _chip(f"<b>HTTP {e(st)}</b>") if st is not None else ""
         cat_cls = "bad" if cat in ("failed", "fake") else ""
+        cat_span = '<span class="' + cat_cls + '">' + e(cat) + "</span>"  # no backslash inside an f-string: Python 3.11
         summary = (
-            f'<summary>{_chip(f"<span class=\"{cat_cls}\">{e(cat)}</span>")} '
+            f'<summary>{_chip(cat_span)} '
             f'{_chip(f"<b>{sc}</b>")} <code>{inp}</code> {st_chip} '
             f'<span class="mu">{rule}</span></summary>'
         )

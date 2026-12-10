@@ -23,7 +23,7 @@ from scrapeoff.runners.command import CommandRunner
 def _strip_volatile(rep: dict) -> dict:
     """Drop timestamps, durations, versions, and speeds for exact functional equivalence check."""
     out = json.loads(json.dumps(rep))
-    for k in ("created_at", "started_at", "finished_at", "versions"):
+    for k in ("created_at", "started_at", "finished_at", "versions", "ci_attestation"):  # CI metadata holds the inputs file hash
         out.pop(k, None)
     for r in out.get("runs", []):
         for k in ("started_at", "finished_at", "duration_s"):

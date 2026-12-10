@@ -64,6 +64,7 @@ def quiet(argv):
     return code, out.getvalue(), err.getvalue()
 
 
+@mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""})  # every test method too: `report` rebuilds read the environment
 class Step4Core(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,7 +73,9 @@ class Step4Core(unittest.TestCase):
         (d / "in.txt").write_text("\n".join(f"id{i}" for i in range(N)))
         (d / "s.py").write_text(SCRIPT)
         (d / "c.toml").write_text(TOML.replace('env_note = { api_key = "should-not-show" }\n', ""))
-        cls.code, _, cls.err = quiet(["run", str(d / "c.toml"), "--out", str(d / "out")])
+        # outside GitHub Actions on purpose: there 2.0 labels command scrapers "ci-attested" (tested in test_v2_c3_stats_check)
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            cls.code, _, cls.err = quiet(["run", str(d / "c.toml"), "--out", str(d / "out")])
         cls.rep = json.loads((d / "out" / "report.json").read_text())
 
     @classmethod
