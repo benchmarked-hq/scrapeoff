@@ -14,6 +14,16 @@ How a run goes:
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-light.png" alt="How scrapeoff works in three steps: list your scrapers in one small file, run them side by side on the same inputs twice, then every row is read and graded A to F with a badge and a report"></picture>
 
+## What's new in 3.2
+
+Two gaps found grading real Apify actors. The main grade formula does not change.
+
+- **`{inputs:urls}`** passes the inputs as request objects (`[{"url": "..."}]`), for actor fields such as `startUrls`
+  that refused a plain list. Same rules as `{inputs:list}`.
+- **A row that answers several inputs** (a list in `input_field`, such as `matchedKeywords`) now links to every input
+  it names. The row still counts once; only coverage and the per-input row counts credit each input.
+  See [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md).
+
 ## What's new in 3.1.1
 
 Fixes from testing 34 real tools. The main grade formula does not change.
@@ -170,8 +180,8 @@ map = { app_id = "appId", title = "title", rating = "rating.value" }
 | `[fields]` | per field: `type`, `required`, `volatile`, `min`, `max`, `values`, `pattern` |
 | `[[scraper]]` | `name`, then `command` (+ `output_file`, `protocol`) or `apify` (+ `input`, `memory_mb`, `build`) or `runner = "http"` (+ `url`, `method`, `headers`, `json_body`, `body`, `extract_path`, `content_field`, `concurrency`, `rate_limit_rps`); `input_field`, `map`, `rows`, `cost`, `format` |
 
-Placeholders: `{input}` (one run per input), `{inputs:list}` (a real list in an Apify input), `{inputs:count}`,
-`{inputs:lines}` (one argument, the inputs joined by newlines, at most 64 KB), `{inputs:file}` (path of a temp file, one input per line, for command scrapers with thousands of inputs): the last four mean one run for all inputs, which then
+Placeholders: `{input}` (one run per input), `{inputs:list}` (a real list in an Apify input), `{inputs:urls}` (`[{"url": ...}]` for an actor's `startUrls`), `{inputs:count}`,
+`{inputs:lines}` (one argument, the inputs joined by newlines, at most 64 KB), `{inputs:file}` (path of a temp file, one input per line, for command scrapers with thousands of inputs): the `{inputs:...}` ones mean one run for all inputs, which then
 needs `input_field`. A field you leave out of `map` is read under its own name. A wrong key, type or placeholder stops the run before any scraper starts. Every key, its default and its
 limits: [docs/config.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/docs/config.md).
 

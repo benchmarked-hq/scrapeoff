@@ -144,6 +144,18 @@ class Linker:
             return hit
         return self.find(value)
 
+    def find_many(self, values: list, rule: str | None = None) -> list[int]:
+        """A list value (one row answers several inputs, e.g. `matchedKeywords`): each element is linked on its own
+        (with the `link` rule, if any); the distinct inputs found, in list order."""
+        out: list[int] = []
+        for v in values:
+            if v is None or isinstance(v, (dict, list)):
+                continue
+            idx = (self.find_rule(v, rule) if rule else self.find(v))[0]
+            if idx is not None and idx not in out:
+                out.append(idx)
+        return out
+
     def _find_rule(self, s: str, rule: str) -> tuple[int | None, str]:
         if rule.startswith("regex:"):
             rx = self._rule_rx.get(rule)
@@ -175,7 +187,13 @@ class Linker:
         (Found 9 Dec 2026: a scraper given one app's page returned a different app; it counted as resolved.)"""
         if not input_field:
             return run_input, "run"
-        idx, how = self.find_rule(get_path(row, input_field), rule) if rule else self.find(get_path(row, input_field))
+        value = get_path(row, input_field)
+        if isinstance(value, list):
+            found = self.find_many(value, rule)
+            if not found:
+                return run_input, "run"
+            return (run_input, "run_checked") if run_input in found else (None, "other_input")
+        idx, how = self.find_rule(value, rule) if rule else self.find(value)
         if how in ("no_value", "ambiguous"):
             return run_input, "run"
         if idx == run_input:
@@ -285,6 +303,10 @@ class Linker:
                 yield Linked(row, None, "no_input_field")
                 continue
             value = get_path(row, input_field)
+            if isinstance(value, list):
+                found = self.find_many(value, rule)
+                yield Linked(row, found[0] if found else None, "list" if found else "none")
+                continue
             idx, how = self.find_rule(value, rule) if rule else self.find(value)
             yield Linked(row, idx, how)
 

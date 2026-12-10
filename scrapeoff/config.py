@@ -26,7 +26,8 @@ LINES_MAX_BYTES = 65_536
 
 # Placeholders allowed in a scraper's input template / command.
 FILE_PLACEHOLDER = "{inputs:file}"   # command scrapers only: path of a temp file with the inputs, one per line
-BATCH_PLACEHOLDERS = {"{inputs:list}", "{inputs:count}", "{inputs:lines}", FILE_PLACEHOLDER}
+URLS_PLACEHOLDER = "{inputs:urls}"   # Apify only: [{"url": ...}] for requestListSources fields (startUrls)
+BATCH_PLACEHOLDERS = {"{inputs:list}", URLS_PLACEHOLDER, "{inputs:count}", "{inputs:lines}", FILE_PLACEHOLDER}
 ONE_PLACEHOLDER = "{input}"
 HTTP_PLACEHOLDERS = {"{input}", "{input:url}"}
 _PLACEHOLDER_RE = re.compile(r"\{(input(?::url)?|inputs:[a-z]+)\}")
@@ -216,6 +217,8 @@ def substitute(template: Any, inputs: list[Input], one: Input | None = None) -> 
     if isinstance(template, str):
         if template == "{inputs:list}":
             return [i.value for i in inputs]
+        if template == URLS_PLACEHOLDER:
+            return [{"url": i.value} for i in inputs]
         if template == "{inputs:count}":
             return len(inputs)
         out = template.replace("{inputs:lines}", "\n".join(i.value for i in inputs))
@@ -389,6 +392,8 @@ def _scraper(i: int, s: Any) -> ScraperSpec:
             raise ConfigError(f"{where}: command must be a list of strings, e.g. [\"python\", \"my.py\", \"{{input}}\"]")
         if "input" in s:
             raise ConfigError(f"{where}: `input` is for Apify actors; pass inputs in the command list")
+        if URLS_PLACEHOLDER in _placeholders(cmd):
+            raise ConfigError(f"{where}: {URLS_PLACEHOLDER} makes Apify request objects; a command takes {{inputs:list}} or {{inputs:file}}")
         spec.command = cmd
         spec.output_file = _opt(s, "output_file", where, str)
         if spec.output_file is not None and "\0" in spec.output_file:

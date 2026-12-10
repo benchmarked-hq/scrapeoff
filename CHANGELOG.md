@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.2.0 (10 Dec 2026)
+
+Two gaps found grading our own Apify actors.
+
+### Added
+
+- **`{inputs:urls}`** placeholder: the inputs as Apify request objects, `[{"url": "..."}]`, for actor fields with the `requestListSources` editor (most `startUrls`). Same rules as `{inputs:list}` (a whole value, one run for all inputs); Apify scrapers only. Before, such actors refused the run: `Input is not valid: Items in input.startUrls ...`.
+- **A list in `input_field` answers every input it names.** `matchedKeywords = ["python", "sql"]` now links the row to both inputs (each element through the scraper's `link` rule). The row is still counted once (rows, duplicates, fake, integrity, fields, stability); only coverage and the per-input `rows`/`good_rows` credit each input. Before, every such row was unlinked and a scraper with 4,000 good rows graded F. See `docs/config.md`, "A row that answers several inputs".
+
 ## 3.1.1 (10 Dec 2026)
 
 Fixes from testing 34 real tools alone.

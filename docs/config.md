@@ -84,7 +84,7 @@ Exactly one of `apify`, `command` or `runner = "http"`.
 | `apify` | Apify | the actor, `username/actor-name` or its id. Needs `APIFY_TOKEN` in the environment |
 | `input` | Apify | the actor's input, as a table, with placeholders |
 | `memory_mb`, `build` | Apify | run memory and build tag, sent to Apify |
-| `input_field` | both | the field in each row that says which input it answers (an id, a URL, a search term). Not needed when the scraper runs once per input |
+| `input_field` | both | the field in each row that says which input it answers (an id, a URL, a search term). Not needed when the scraper runs once per input. A **list** value (`matchedKeywords = ["python", "sql"]`) answers every input it names, see [A row that answers several inputs](#a-row-that-answers-several-inputs) |
 | `link` | both | how `input_field`'s value finds its input when it is not the input itself: `"prefix"` (`iphone | pl` answers `iphone`), `"contains"` (the input appears inside the value, longest input wins) or `"regex:<pattern>"` (the first group, or the whole match, is looked up). Needs `input_field`. Without it: exact, normalized, then a unique containment of 4+ characters. If many rows still find no input, the report shows a warning under the scraper (`notes`) |
 | `map` | both | our field name = the scraper's path, with dots for nested values: `{ title = "software.name" }`. A field not in `map` is read under its own name |
 | `rows` | both | path to the rows when they sit deeper in the output, e.g. `data.items` |
@@ -131,17 +131,38 @@ early.
 |---|---|---|
 | `{input}` | one input, inside any text | one run per input |
 | `{inputs:list}` | the inputs as a list (an Apify input value, or one argument each in a command) | one run for all inputs |
+| `{inputs:urls}` | the inputs as Apify request objects, `[{"url": "..."}, ...]`, for actor fields such as `startUrls` (editor `requestListSources`). Apify only | one run for all inputs |
 | `{inputs:count}` | the number of inputs, as a number | one run for all inputs |
 | `{inputs:lines}` | the inputs joined by newlines, inside any text | one run for all inputs |
 | `{inputs:file}` | the path of a temp file with the inputs, one per line (command only; removed after the run) | one run for all inputs |
 
-`{inputs:list}`, `{inputs:count}` and `{inputs:file}` must be a whole value, not part of a text. `{input}` cannot be mixed with the
+`{inputs:list}`, `{inputs:urls}`, `{inputs:count}` and `{inputs:file}` must be a whole value, not part of a text. `{input}` cannot be mixed with the
 `{inputs:...}` ones, and every scraper needs at least one placeholder (except `protocol = "jsonl-stream"`).
 `runner = "http"` has its own two: `{input}` and `{input:url}`.
+
+Which one for an Apify actor: look at the field in its input schema. `"editor": "stringList"` (or items of type
+string) takes `{inputs:list}`; `"editor": "requestListSources"` (most `startUrls`) takes `{inputs:urls}`. Sending plain
+strings to the second kind fails before the run starts with `Input is not valid: Items in input.startUrls ...`.
+For one run per input, write the object yourself: `startUrls = [{ url = "{input}" }]`.
 
 `{inputs:lines}` in a command is capped at 64 KB (65,536 bytes, about 7,000 ids): a bigger list stops the run before
 any scraper starts, with a message that says to use `{inputs:file}`. In 0.1.x the only limit was the system's (128 KB
 per argument on Linux).
+
+### A row that answers several inputs
+
+Some batch scrapers search many terms at once and say, per row, every term it matched: a job ad found by `python`
+and by `sql` comes back once with `matchedKeywords = ["python", "sql"]`. When `input_field` holds a list, each
+element is linked on its own (with the scraper's `link` rule, if any) and the row answers **every** input found.
+
+- **Counted once:** the row itself. `rows.returned`, `linked`, `good`, `duplicates`, `fake`, the integrity counts,
+  the filled fields and stability (rows matched between repeats by `key`) see one row, never one per input.
+- **Credited to each input:** coverage (an input with at least one good row is covered) and the per-input numbers
+  under `inputs` (`rows`, `good_rows`). So the per-input `rows` can add up to more than `rows.returned`.
+- A list that names no input is one unlinked row (noise), not one per element.
+- With one run per input, the row stays on that run's input: it is checked if the list names it, and counted as
+  another input's row if the list names only other inputs.
+- The first input in the list is the row's own input wherever one input is needed (stability without `key`, examples).
 
 ## Page mode
 

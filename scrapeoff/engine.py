@@ -718,6 +718,8 @@ class _ScraperState:
         self.fake_map: dict[int, list[str]] = {}
         self.const_cands: dict[tuple[str, str], list[int]] = {}   # (field, value) seen on > 30% of one run's rows -> row indices, judged across inputs later
         self.unlinked_examples: list[str] = []
+        # row -> the other inputs a list `input_field` names (first one is in inp_arr); credited in coverage only
+        self.extra_inps: dict[int, tuple[int, ...]] = {}
         self.field_failures: list[Counter] = [Counter() for _ in range(self.n_fields)]
         self.field_valid_counts: list[int] = [0] * self.n_fields
         self.per_in_errors: dict[int, list[str]] = {}
@@ -1391,6 +1393,7 @@ def _evaluate_core(
     st_add_fake = None
     key_to_id_get = key_to_id.get
     id_to_key_app = id_to_key.append
+    extra = None
 
     try:
         while True:
@@ -1446,7 +1449,12 @@ def _evaluate_core(
                         fk = st.flat_input_key
                         iv = raw_obj.get(fk) if fk is not None else st.input_extractor(raw_obj)
                         tiv = type(iv)
-                        if st_spec.link:
+                        if tiv is list:
+                            many = linker.find_many(iv, st_spec.link)
+                            inp_idx = many[0] if many else None
+                            if len(many) > 1:
+                                extra = many
+                        elif st_spec.link:
                             inp_idx = linker.find_rule(iv, st_spec.link)[0]
                         elif tiv is str:
                             hit = linker_exact_get(iv)
@@ -1500,6 +1508,9 @@ def _evaluate_core(
                 st_run_app(rn)
                 st_rep_app(rep)
                 st_inp_app(-1 if inp_idx is None else inp_idx)
+                if extra is not None:
+                    st.extra_inps[local_idx] = tuple(extra[1:])
+                    extra = None
 
                 # Extract fields positionally (direct C dict.get for flat paths!)
                 if st_all_flat:
@@ -2001,8 +2012,19 @@ def _evaluate_core(
         per_in_resolved = array("H", [0]) * n_inputs
         good_ri_counts = Counter() if not detail else None
 
+        extra_get = st.extra_inps.get if st.extra_inps else None
         for i in range(n):
             inp = inp_arr[i]
+            ex = extra_get(i) if extra_get is not None else None
+            if ex is not None:
+                # A list input_field: the row also answers these inputs (counted once as a row, credited per input)
+                for e in ex:
+                    if e < n_inputs:
+                        per_in_rows[e] += 1
+                        if track_gone and gone_m_arr[i]:
+                            any_scraper_gone_candidate[e] = 1
+                        if use_f3 and not err_arr[i]:
+                            any_scraper_data_input[e] = 1
             if inp >= 0:
                 linked_count += 1
                 if inp < n_inputs:
@@ -2083,6 +2105,35 @@ def _evaluate_core(
                             oracle_mid[mid_k] = oracle_mid.get(mid_k, 0) | mask_arr[i]
                     elif 0 <= rep < repeats and 0 <= inp < n_inputs:
                         oracle_ri[ri_flat] |= mask_arr[i]
+                if ex is not None:
+                    for e in ex:
+                        if e >= n_inputs:
+                            continue
+                        per_in_good[e] += 1
+                        if use_f3:
+                            any_scraper_good_input[e] = 1
+                        ri_e = rep * n_inputs + e
+                        if covered_ba is not None:
+                            if not covered_ba[ri_e]:
+                                covered_ba[ri_e] = 1
+                                covered_n += 1
+                                per_in_resolved[e] += 1
+                        elif covered is not None:
+                            covered[rep].add(e)
+                        if detail:
+                            if chosen_arr is not None:
+                                if chosen_arr[ri_e] < 0:
+                                    chosen_arr[ri_e] = i
+                                    chosen_count += 1
+                                    oracle_ri[ri_e] |= mask_arr[i]
+                            elif ((rep << 32) | e) not in chosen:
+                                chosen[(rep << 32) | e] = i
+                                if 0 <= rep < repeats:
+                                    oracle_ri[ri_e] |= mask_arr[i]
+                        else:
+                            good_ri_counts[ri_e] += 1
+                            if not has_key and 0 <= rep < repeats:
+                                oracle_ri[ri_e] |= mask_arr[i]
                 if match_arr is not None:
                     tid = key_arr[i] if has_key else inp
                     if tid >= 0:
