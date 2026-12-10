@@ -106,6 +106,35 @@ def format_grade_band(g: dict) -> str:
     return ""
 
 
+def report_profile(rep: dict) -> str | None:
+    """Return the configured fit profile of a report ('strict'|'realtime'|'bulk'), or None."""
+    rep = _d(rep)
+    p = _d(rep.get("grade")).get("profile")
+    if p is None:
+        p = _d(_d(rep.get("config")).get("grade")).get("profile")
+    return p if p in ("strict", "realtime", "bulk") else None
+
+
+def format_fit_text(fit: dict, *, provisional: bool = False, profile: str | None = None, markdown: bool = False) -> str:
+    """Compact summary of the three fit profiles: 'S:B R:C K:A' (with '?' if provisional, highlight if profile set)."""
+    fit = _d(fit)
+    if not fit:
+        return ""
+    has_any = any(bool(_d(fit.get(k)).get("letter")) for k in ("strict", "realtime", "bulk"))
+    if not has_any:
+        return ""
+    bits: list[str] = []
+    for key, code in (("strict", "S"), ("realtime", "R"), ("bulk", "K")):
+        entry = _d(fit.get(key))
+        ltr = entry.get("letter")
+        disp = (f"{ltr}?" if provisional else str(ltr)) if ltr else "—"
+        tok = f"{code}:{disp}"
+        if profile == key:
+            tok = f"**{tok}**" if markdown else f"[{tok}]"
+        bits.append(tok)
+    return " ".join(bits)
+
+
 def _fmt_ipm(v) -> str:
     if not _num(v):
         return "–"
@@ -250,6 +279,12 @@ box-shadow:inset 0 0 0 1px #2A2F36;display:grid;place-items:center;font:700 3.2r
 .ax small{display:block;font:600 .62rem/1.1 %(mono)s;color:#A3A8B0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ax b{display:block;font:700 .95rem/1.25 %(mono)s;color:#FAFAF7}
 .ax em{display:block;font:400 .62rem/1.1 %(mono)s;font-style:normal;color:#A3A8B0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.3rem;margin:-.55rem 0 .9rem}
+.fit{display:flex;flex-direction:column;align-items:center;gap:.05rem;background:#22262D;border:1px solid #2A2F36;border-radius:7px;padding:.28rem .2rem;min-width:0;text-align:center}
+.fit.hi{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.fit small{display:block;max-width:100%%;font:600 .62rem/1.1 %(mono)s;color:#A3A8B0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fit.hi small{color:#FAFAF7}
+.fit b{font:700 .95rem/1.25 %(mono)s;color:#FAFAF7;white-space:nowrap}
 .m{margin:.6rem 0}
 .ml{display:flex;justify-content:space-between;gap:.5rem;font-size:.82rem;color:var(--mu)}
 .ml b{color:var(--fg);font:600 .82rem %(mono)s;white-space:nowrap}
@@ -432,6 +467,33 @@ def _axes_strip(axes: dict, *, ipm=None) -> str:
     return '<div class="axes" aria-label="dimension sub-grades">' + "".join(tiles) + "</div>"
 
 
+def _fit_strip(fit: dict, *, provisional: bool = False, profile: str | None = None) -> str:
+    """3-chip row under the 6 sub-grade tiles: strict / realtime / bulk, letter, score on hover."""
+    fit = _d(fit)
+    if not fit:
+        return ""
+    chips: list[str] = []
+    for key in ("strict", "realtime", "bulk"):
+        entry = _d(fit.get(key))
+        ltr = entry.get("letter")
+        sc = entry.get("score")
+        disp = (f"{ltr}?" if provisional else str(ltr)) if ltr else "—"
+        col = on_dark(COLORS[ltr]) if ltr in COLORS and ltr is not None else TILE_OFF_FG
+        tip_parts = [f"{key}: {sc}" if _num(sc) else f"{key}: ungraded"]
+        caps = [str(c) for c in _l(entry.get("caps"))]
+        if caps:
+            tip_parts.append("; ".join(caps))
+        note = entry.get("note")
+        if isinstance(note, str) and note:
+            tip_parts.append(note)
+        cls = "fit hi" if profile == key else "fit"
+        chips.append(
+            f'<div class="{cls}" title="{e(" — ".join(tip_parts))}">'
+            f'<small>{e(key)}</small><b style="color:{col}">{e(disp)}</b></div>'
+        )
+    return '<div class="fits" aria-label="fit grades">' + "".join(chips) + "</div>"
+
+
 def _card(rep: dict, n: str) -> str:
     """One scraper card: grade tile, score, 6-axis strip (formula 3), measure bars, cost line and speed."""
     s = _d(_d(rep.get("scrapers")).get(n))
@@ -459,6 +521,7 @@ def _card(rep: dict, n: str) -> str:
         reason = g.get("reason") if isinstance(g.get("reason"), str) else "ungraded"
         side = f'<div class="sc why">{e(reason)}</div>'
     axes_html = _axes_strip(g.get("axes"), ipm=_d(s.get("speed")).get("inputs_per_min"))
+    fit_html = _fit_strip(g.get("fit"), provisional=provisional, profile=report_profile(rep))
     spd_note = _d(_d(g.get("axes")).get("spd")).get("note")
     fake_n = _d(s.get("rows")).get("fake")
     fk = _d(s.get("fake_rows"))
@@ -478,7 +541,7 @@ def _card(rep: dict, n: str) -> str:
               if (_num(sg.get("excluded")) and sg["excluded"] > 0) else "")
     caps = _l(g.get("caps"))
     caps_p = f'<p class="note">caps: {e("; ".join(str(c) for c in caps))}</p>' if caps else ""
-    return (f'<article class="card"><h3>{e(n)}{label}</h3><div class="gr">{tile}{side}</div>{axes_html}{bars}'
+    return (f'<article class="card"><h3>{e(n)}{label}</h3><div class="gr">{tile}{side}</div>{axes_html}{fit_html}{bars}'
             f'<div class="cost">{cost}{ipm}{gone_p}{caps_p}</div></article>')
 
 

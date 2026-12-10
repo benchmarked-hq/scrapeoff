@@ -12,7 +12,7 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | `[bench]` | yes | the test |
 | `[fields]` | yes | the fields you measure, at least one |
 | `[[scraper]]` | yes | one block per scraper |
-| `[grade]` | no | grading options (`formula = 3` default, or `formula = 2` for legacy 2.x grades) |
+| `[grade]` | no | grading options (`formula = 3` default, or `formula = 2` for legacy 2.x grades; optional `profile = "strict" \| "realtime" \| "bulk"`) |
 
 ## `[bench]`
 
@@ -42,6 +42,7 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | Key | Default | Meaning |
 |---|---|---|
 | `formula` | `3` | `3` (multiplicative Formula 3, default in 3.0) or `2` (legacy Formula 2, unchanged byte-for-byte). Can also be overridden on the CLI with `--formula 2` |
+| `profile` | none | optional fit profile to highlight in reports and gate with `check --min-fit`: `"strict"`, `"realtime"`, or `"bulk"`. Without it, all three fit grades are shown and none is gated. Never changes the canonical grade or badge |
 
 ### The rate-limit breaker
 
@@ -62,6 +63,8 @@ One line per field: `title = { type = "text", required = true }`.
 | `required` | `false` | a row is good only when every required field passes its type |
 | `volatile` | `false` | the value may change between repeats for real (prices, ratings); left out of value stability |
 | `nonzero` | `false` | for `number` and `money`: treat `0` / `0.0` as invalid (`"nonzero"` failure) for this field only; by default `0` is a valid price/number |
+| `weight` | `1.0` | per-field importance (`0.25` to `4.0`, else config error). Used **only** by the `strict` fit grade (`M_fields_w`); ignored by the canonical grade |
+| `critical` | `false` | used **only** by the `strict` fit grade: fill quality under `95%` caps `strict` at C, under `80%` caps `strict` at F; ignored by the canonical grade |
 | `min`, `max` | none | bounds for `number` and `money` |
 | `values` | none | the allowed values, for `enum` (required there) |
 | `pattern` | none | a regular expression, for `regex` (required there) |
@@ -198,6 +201,8 @@ through.
 | Option | Default | Fails when |
 |---|---|---|
 | `--min-grade A..F` | none | a grade is below it (an ungraded scraper fails too, unless `--allow-ungraded`) |
+| `--min-fit A..F` | none | the selected fit grade (`--profile` or `[grade] profile`) is below it (exits `2` if no profile is named either way; ungraded fails unless `--allow-ungraded`) |
+| `--profile strict\|realtime\|bulk` | `[grade] profile` | picks which fit profile `--min-fit` gates on (overrides `[grade] profile` in the report) |
 | `--baseline FILE` | none | a grade fell since that report, a graded scraper became ungraded, a scraper of the baseline is missing, or the score or the coverage fell more than `--max-drop` points. A missing file passes with a note (the first run). A 0.1.x report works as a baseline |
 | `--max-drop N` | `5` | see `--baseline` |
 | `--significant` | off | with `--baseline`: a drop fails only when it is more than noise (paired McNemar test on the per-input results, p < 0.05; a test on the two coverage counts when the per-input file is missing) |

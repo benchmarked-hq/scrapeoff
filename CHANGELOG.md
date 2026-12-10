@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.1.0 (10 Dec 2026)
+
+Adds **fit grades by profile** (`strict`, `realtime`, `bulk`) alongside the canonical Formula 3 grade. The main
+(canonical) grade, its caps, its score and README badges stay **identical** to 3.0.0.
+
+### Added
+
+- **Fit grades** (`grade.fit = {strict, realtime, bulk}` in `report.json`, Formula 3 only): each entry holds
+  `{score, letter, caps}` (and `note` when cost is unknown in `bulk`), using the same `A–F` boundaries and provisional
+  `?` under 100 inputs:
+  - **`strict`** (accuracy-critical): `100 × c^3.0 × (1 − f_eff)^20 × (1 − r_noise)^4 × (1 − r_req_fail)^1.5 × M_fields_w^2.5 × M_stab_strict × (1 − t_timeout)^4`; caps `fake >= 2%` -> F, `fake >= 0.5%` -> max B, any `critical` field `< 95%` -> max C (`< 80%` -> F), plus all canonical caps. Ignores speed and cost.
+  - **`realtime`** (live UI / API enrichment): `canonical_score × M_speed_rt^0.6` from per-input `p95` latency (`<= 1 s` = 100, `2 s` = 90, `5 s` = 75, `10 s` = 60, log in between) times timeout/429 health; caps `p95 > 10 s` or timeouts `> 2%` -> max C, `p95 > 30 s` or timeouts `> 5%` -> F, batch scrapers without per-input timing -> max C (`p95 unmeasured`).
+  - **`bulk`** (ETL / backfill): `100 × (canonical/100)^0.85 × M_tput^0.25 × M_cost^0.35`, where `M_tput` uses `SPD/100` when `speed_class` is set or log-scale peer ratio (10x slower = 0.5) otherwise, and `M_cost` uses `CST/100` (unknown cost -> 1.0 with a note). Inherits every canonical cap plus `cost > $5/1k` -> max C and `> $20/1k` -> F.
+- **Per-field importance** in `[fields]`: `weight` (default `1.0`, bounded `0.25..4.0`) and `critical` (default `false`),
+  used only by `strict`; ignored by the canonical grade.
+- **`[grade] profile = "strict" | "realtime" | "bulk"`** (optional) and **`scrapeoff check --min-fit A..F [--profile ...]`**:
+  exits `1` when the selected fit grade is below the floor, or `2` if no profile is named in either config or CLI.
+- **Views**: CLI summary appends `fit S:B R:C K:A` after the sub-grades; `report.md` adds a `Fit` column; `report.html`
+  adds a 3-chip row under the 6 sub-grade tiles (hover shows score and caps/notes; configured `profile` is highlighted).
+  Badges stay canonical-only.
+
+### Fixed
+
+- `report.html`: two scrapers no longer leave an empty third column (cards fill the row), and the sub-grade tiles
+  show short numbers that fit (`65/m`, `6.0k`, `$.015`; the full value on hover).
+
 ## 3.0.0 (10 Dec 2026)
 
 Default grading switches from Formula 2 to **Formula 3** (multiplicative, harsher, multi-axis) and the report schema

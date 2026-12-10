@@ -699,6 +699,8 @@ def build_from_eval(cfg: Config, doc: dict, rows_fp: str, row_count: int, run_fp
         "disagreement": m["disagreement"],
         "runs": runs,
     }
+    if cfg.grade.profile is not None:
+        body["grade"] = {"profile": cfg.grade.profile}
     if ci_att is not None:
         body["ci_attestation"] = ci_att
     if m.get("paired_ab"):

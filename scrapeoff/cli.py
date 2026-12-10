@@ -262,7 +262,8 @@ def _load_cfg(path):
 
 
 def _summary(rep: dict) -> str:
-    from .html import format_axes_text, format_grade_band, format_grade_letter
+    from .html import format_axes_text, format_fit_text, format_grade_band, format_grade_letter, report_profile
+    profile = report_profile(rep)
     lines = []
     for n, s in rep["scrapers"].items():
         g = s["grade"]
@@ -273,7 +274,9 @@ def _summary(rep: dict) -> str:
         score_txt = f"score {g['score']}, CI {band}" if (g.get("letter") and band) else f"score {g['score']}"
         axes_txt = format_axes_text(g.get("axes"), ipm=(s.get("speed") or {}).get("inputs_per_min"))
         ax_part = f" [{axes_txt}]" if axes_txt else ""
-        lines.append(f"{n}: {disp} ({score_txt}){ax_part}, coverage {s['coverage']['value']}, {cost}"
+        fit_txt = format_fit_text(g.get("fit"), provisional=bool(g.get("provisional")), profile=profile)
+        fit_part = f" fit {fit_txt}" if fit_txt else ""
+        lines.append(f"{n}: {disp} ({score_txt}){ax_part}{fit_part}, coverage {s['coverage']['value']}, {cost}"
                      + ("" if g["letter"] else f"; {g['reason']}"))
     return "\n".join(lines)
 
@@ -333,7 +336,7 @@ def _read_report(path: str) -> dict | None:
 
 
 def cmd_check(a) -> int:
-    from .check import FormulaMismatchError, check
+    from .check import FormulaMismatchError, ProfileRequiredError, check
     rep_path = Path(a.report)
     rep = _read_report(a.report)
     if rep is None:
@@ -352,13 +355,15 @@ def cmd_check(a) -> int:
     try:
         problems = check(
             rep, a.min_grade, base, a.scraper or None, a.max_drop, a.allow_ungraded,
+            min_fit=getattr(a, "min_fit", None),
+            profile=getattr(a, "profile", None),
             significant=bool(getattr(a, "significant", False)),
             max_p95_s=getattr(a, "max_p95_s", None),
             max_cost_per_1k=getattr(a, "max_cost_per_1k", None),
             report_dir=rep_path.parent,
             baseline_dir=base_dir,
         )
-    except FormulaMismatchError as e:
+    except (FormulaMismatchError, ProfileRequiredError) as e:
         _say(f"scrapeoff check: {e}")
         return 2
     for p in problems:
@@ -517,6 +522,9 @@ def main(argv=None) -> int:
     c = sub.add_parser("check", help="CI gate: exit 1 when a grade is too low or fell since the baseline")
     c.add_argument("report")
     c.add_argument("--min-grade", choices=list("ABCDF"))
+    c.add_argument("--min-fit", choices=list("ABCDF"), default=None, help="fail when the selected fit grade is below this letter")
+    c.add_argument("--profile", choices=["strict", "realtime", "bulk"], default=None,
+                   help="fit profile for --min-fit (default: [grade] profile in the report)")
     c.add_argument("--baseline", help="an earlier report.json (missing file = first run, passes)")
     c.add_argument("--scraper", action="append", help="only this scraper (repeatable)")
     c.add_argument("--max-drop", type=float, default=5.0, help="score or coverage points allowed to fall (default 5)")

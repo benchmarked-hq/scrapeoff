@@ -2124,6 +2124,7 @@ def _evaluate_core(
     del any_scraper_good_input, any_scraper_gone_candidate
     n_live = n_inputs - n_gone
     req_indices = tuple(j for j, sp in enumerate(field_specs) if sp.required)
+    req_linked_rates_by_scraper: dict[str, dict[str, float]] = {}
     fake_inp_counts_by_scraper: dict[str, Counter] = {}
 
     # Pass 2B: assemble per-scraper measures, mutually exclusive integrity counts, and input-level Wilson CIs
@@ -2260,6 +2261,11 @@ def _evaluate_core(
             if (use_f3 and linked_non_gone > 0 and req_indices)
             else None
         )
+        if use_f3 and linked_non_gone > 0 and req_indices:
+            req_linked_rates_by_scraper[s.name] = {
+                field_names[rj]: req_linked_valid[rk_i] / linked_non_gone
+                for rk_i, rj in enumerate(req_indices)
+            }
 
         per_in_dur: dict[int, float] = {}
         run_durs: list[float] = []  # latența e pe rulare, nu suma pe intrare
@@ -2805,6 +2811,7 @@ def _evaluate_core(
                             elif flm & bit:
                                 fill_cnt[j] += 1
             f3_map = {}
+            s_req_rates = req_linked_rates_by_scraper.get(s.name) or {}
             for j, fname in enumerate(field_names):
                 sup = supp_cnt[j]
                 if sup > 0:
@@ -2818,7 +2825,7 @@ def _evaluate_core(
                     vn = fn_cnt = oth = 0
                     e_i = phi_i = 0.0
                     f_i = 1.0
-                f3_map[fname] = {
+                entry_f3: dict[str, object] = {
                     "support": sup,
                     "valid": vn,
                     "filler": fn_cnt,
@@ -2827,7 +2834,12 @@ def _evaluate_core(
                     "phi": phi_i,
                     "F": f_i,
                     "required": field_specs[j].required,
+                    "weight": field_specs[j].weight,
+                    "critical": field_specs[j].critical,
                 }
+                if fname in s_req_rates:
+                    entry_f3["linked_rate"] = s_req_rates[fname]
+                f3_map[fname] = entry_f3
             sm["fields_f3"] = f3_map
             # Page mode: map falseok page confidences onto fake rows when available
             if is_page_mode and s.name in fake_inp_counts_by_scraper and isinstance(sm.get("page"), dict):
@@ -2874,10 +2886,16 @@ def _evaluate_core(
     if use_f3 and len(cfg.scrapers) == 1 and n_inputs and n_gone / n_inputs > SOLO_GONE_MAX:
         # Alone, a scraper is the only witness that an input is gone: it could hide its misses as "deleted".
         g = scrapers_out[cfg.scrapers[0].name]["grade"]
-        if g.get("letter") and ORDER.index(g["letter"]) < ORDER.index("C"):
-            g["letter"] = "C"
+        solo_msg = f"one scraper alone marked {n_gone / n_inputs:.0%} of inputs gone (over {SOLO_GONE_MAX:.0%}), nobody to confirm: at most C"
         if g.get("letter"):
-            g["caps"].append(f"one scraper alone marked {n_gone / n_inputs:.0%} of inputs gone (over {SOLO_GONE_MAX:.0%}), nobody to confirm: at most C")
+            if ORDER.index(g["letter"]) < ORDER.index("C"):
+                g["letter"] = "C"
+            g["caps"].append(solo_msg)
+            for fp in (g.get("fit") or {}).values():
+                if isinstance(fp, dict) and fp.get("letter"):
+                    if ORDER.index(fp["letter"]) < ORDER.index("C"):
+                        fp["letter"] = "C"
+                    fp["caps"].append(solo_msg)
     if use_f3:
         attach_peer_speed(scrapers_out)
         for s in cfg.scrapers:

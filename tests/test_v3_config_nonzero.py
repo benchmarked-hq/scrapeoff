@@ -56,7 +56,7 @@ class V3ConfigAndNonzeroTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load(_write_cfg(d, extra_top="[grade]\nformula = 1\n"))
             with self.assertRaises(config.ConfigError):
-                config.load(_write_cfg(d, extra_top="[grade]\nprofile = \"strict\"\n"))
+                config.load(_write_cfg(d, extra_top="[grade]\nunknown_opt = \"strict\"\n"))
 
     def test_speed_class_valid_and_invalid(self):
         with tempfile.TemporaryDirectory() as td:

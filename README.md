@@ -9,6 +9,15 @@ A scraper is any program that prints JSON, or an actor on Apify.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/hero-light.svg" alt="scrapeoff: same inputs, same rules, one scoreboard, with a split-flap scoreboard of real results"></picture>
 
+## What's new in 3.1
+
+- **Grades by what you need.** Next to the main grade, three fixed profiles: `strict` (accuracy first: 2% fake rows is
+  an F, a `critical` field under 95% caps it at C), `realtime` (latency per input) and `bulk` (throughput and price).
+  CLI: `fit S:B R:C K:A`. Gate CI on one with `scrapeoff check report.json --min-fit B --profile strict`.
+- **Fields can matter more**: `weight` and `critical` per field, used by `strict` only.
+- **The main grade and the badge do not change**: the same as 3.0.0 on every report.
+- Report page: cards fill the row, sub-grade numbers no longer cut off.
+
 ## What's new in 3.0
 
 - **Much harsher grades (formula 3).** The score is now multiplied, not added: `coverage^2.5 × integrity × fields × stability`.
@@ -70,7 +79,7 @@ scrapeoff run scrapeoff.toml
 It runs each scraper twice, 30 seconds apart. When we ran it (9 Dec 2026, home connection) it took 48 seconds and
 ended with:
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-light.svg" alt="scrapeoff run on the App Store example: lookup-api A? and app-page A? (20 inputs, provisional) with six sub-grades each, then scrapeoff check prints ok"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-dark.svg"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/quickstart-light.svg" alt="scrapeoff run on the App Store example: lookup-api A? and app-page B? (20 inputs, provisional) with six sub-grades and three fit grades each, then scrapeoff check prints ok"></picture>
 
 Open `scrapeoff-report/report.html` in a browser. Then try the CI gate:
 
@@ -208,6 +217,18 @@ is marked **provisional** (`A?` in reports, CLI and badge), and a 95% **grade ba
   `N.Nx slower than the fastest` against scrapers with `COV >= 50` and `fake < 5%`.
 - **`CST`**: USD per 1k good rows (`A <= $0.25`, `B <= $1`, `C <= $5`, `D <= $20`, else `F`). Declared costs print `*`;
   unknown or small-sample costs print `?`.
+
+**Fit grades by profile** (`grade.fit`, new in 3.1): three built-in use-case grades sit alongside the main grade in
+`report.json`, `report.html`, `report.md` and the CLI (`fit S:B R:C K:A`), with the same `A–F` scale and provisional
+`?`. The main (canonical) grade and README badge never change — fit grades never replace them.
+- **`strict`** (accuracy-critical): tighter exponents on coverage, fakes, noise, fields, stability and timeouts, plus
+  per-field `weight` (`0.25..4.0`) and `critical` (`< 95%` -> max C, `< 80%` -> F); ignores speed and cost.
+- **`realtime`** (live UI / API enrichment): canonical score × `p95` latency and timeout/429 health; caps at C over 10 s
+  or 2% timeouts (F over 30 s or 5%), and caps batch scrapers with unmeasured `p95` at C.
+- **`bulk`** (ETL / backfill): balances quality (`canonical^0.85`), throughput (`SPD`, or peer slowdown when unset) and
+  cost (`CST`, with caps over `$5/1k` -> max C and `$20/1k` -> F); inherits all canonical caps.
+- Set `[grade] profile = "strict" | "realtime" | "bulk"` to highlight one in reports and gate CI with
+  `scrapeoff check report.json --min-fit B [--profile ...]`.
 
 Key measure rules:
 - **Gone inputs**: `[bench] gone_when = [{field = "deleted", equals = true}, ...]` (and HTTP 404/410 in page mode)

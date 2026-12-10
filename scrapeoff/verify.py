@@ -264,6 +264,18 @@ def verify_offline(
         mine_s = {k: v for k, v in sm.items() if k not in IGNORED_SCRAPER_KEYS}
         if not has_truth:
             mine_s.pop("correctness", None)
+        # Reports written by scrapeoff 3.0.x did not have grade.fit yet; verify canonical grade identically.
+        rep_ver = str((rep.get("versions") or {}).get("scrapeoff") or "")
+        if (
+            rep_ver.startswith("3.0.")
+            and isinstance(theirs_s.get("grade"), dict)
+            and "fit" not in theirs_s["grade"]
+            and isinstance(mine_s.get("grade"), dict)
+            and "fit" in mine_s["grade"]
+        ):
+            mg = dict(mine_s["grade"])
+            mg.pop("fit", None)
+            mine_s["grade"] = mg
         if uses_inputs_sidecar and "inputs" not in theirs_s:
             mine_inputs = mine_s.pop("inputs", None)
             if sidecar_hashes is not None and mine_inputs is not None:

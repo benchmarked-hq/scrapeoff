@@ -1,7 +1,10 @@
 """report.md, a view of report.json: title, summary table, inputs not resolved, one footer line."""
 from __future__ import annotations
 
-from .html import SUMMARY_HEAD, _d, _l, _num, _resolve_inputs_view, format_axes_text, input_value, summary_cells
+from .html import (
+    SUMMARY_HEAD, _d, _l, _num, _resolve_inputs_view, format_axes_text, format_fit_text,
+    input_value, report_profile, summary_cells,
+)
 
 UNRESOLVED_CAP = 20
 
@@ -36,14 +39,25 @@ def render_markdown(rep: dict, *, base_dir=None, inputs_view=None) -> str:
     if _num(gone_share) and float(gone_share) > 0.20:
         out += [f"> **Warning**: {gone_cnt} of {inp.get('count')} inputs ({float(gone_share) * 100:.1f}%) were marked gone and excluded from coverage.", ""]
     has_axes = any(bool(_d(_d(_d(rep.get("scrapers")).get(n)).get("grade")).get("axes")) for n in names)
-    head = (SUMMARY_HEAD[:2] + ["Axes"] + SUMMARY_HEAD[2:]) if has_axes else SUMMARY_HEAD
+    has_fit = any(bool(_d(_d(_d(rep.get("scrapers")).get(n)).get("grade")).get("fit")) for n in names)
+    profile = report_profile(rep)
+    extra_head = (["Axes"] if has_axes else []) + (["Fit"] if has_fit else [])
+    head = SUMMARY_HEAD[:2] + extra_head + SUMMARY_HEAD[2:]
     out += [_row(head), "|" + "---|" * len(head)]
     for n in names:
         cells = summary_cells(rep, n)
-        if has_axes:
+        if has_axes or has_fit:
             s_obj = _d(_d(rep.get("scrapers")).get(n))
-            ax_txt = format_axes_text(_d(s_obj.get("grade")).get("axes"), ipm=_d(s_obj.get("speed")).get("inputs_per_min"))
-            cells = cells[:2] + [ax_txt or "–"] + cells[2:]
+            g_obj = _d(s_obj.get("grade"))
+            extra_cells: list[str] = []
+            if has_axes:
+                ax_txt = format_axes_text(g_obj.get("axes"), ipm=_d(s_obj.get("speed")).get("inputs_per_min"))
+                extra_cells.append(ax_txt or "–")
+            if has_fit:
+                fit_txt = format_fit_text(g_obj.get("fit"), provisional=bool(g_obj.get("provisional")),
+                                          profile=profile, markdown=True)
+                extra_cells.append(fit_txt or "–")
+            cells = cells[:2] + extra_cells + cells[2:]
         out.append(_row(cells))
     for n in names:
         raw_in = _d(_d(rep.get("scrapers")).get(n)).get("inputs")

@@ -14,6 +14,9 @@ CONFIG_VERSION = 1
 FIELD_TYPES = {"text", "document", "number", "money", "url", "date", "bool", "enum", "regex"}
 MODES = {"detail", "list", "page"}
 SPEED_CLASSES = {"api", "http", "browser", "search", "none"}
+FIT_PROFILES = ("strict", "realtime", "bulk")
+FIELD_WEIGHT_MIN = 0.25
+FIELD_WEIGHT_MAX = 4.0
 SUPPORTED_FORMULAS = (2, 3)
 DEFAULT_FORMULA = 3
 MIN_GRADED_INPUTS = 20
@@ -40,6 +43,8 @@ class FieldSpec:
     required: bool = False
     volatile: bool = False
     nonzero: bool = False
+    weight: float = 1.0
+    critical: bool = False
     min: float | None = None
     max: float | None = None
     values: list[str] | None = None
@@ -109,6 +114,7 @@ class BenchSpec:
 @dataclass
 class GradeSpec:
     formula: int = DEFAULT_FORMULA
+    profile: str | None = None
 
 
 @dataclass
@@ -225,18 +231,22 @@ def _field(name: str, spec: Any) -> FieldSpec:
     where = f"[fields] {name}"
     if not isinstance(spec, dict):
         raise ConfigError(f"{where}: must be a table like {{ type = \"text\" }}")
-    _no_unknown(spec, {"type", "required", "volatile", "nonzero", "min", "max", "values", "pattern"}, where)
+    _no_unknown(spec, {"type", "required", "volatile", "nonzero", "weight", "critical", "min", "max", "values", "pattern"}, where)
     f = FieldSpec(
         name=name,
         type=_opt(spec, "type", where, str, "text"),
         required=_opt(spec, "required", where, bool, False),
         volatile=_opt(spec, "volatile", where, bool, False),
         nonzero=_opt(spec, "nonzero", where, bool, False),
+        weight=_opt(spec, "weight", where, float, 1.0),
+        critical=_opt(spec, "critical", where, bool, False),
         min=_opt(spec, "min", where, float),
         max=_opt(spec, "max", where, float),
         values=_opt(spec, "values", where, list),
         pattern=_opt(spec, "pattern", where, str),
     )
+    if not (FIELD_WEIGHT_MIN <= f.weight <= FIELD_WEIGHT_MAX):
+        raise ConfigError(f"{where}: `weight` must be between {FIELD_WEIGHT_MIN} and {FIELD_WEIGHT_MAX}, not `{f.weight}`")
     if f.type not in FIELD_TYPES:
         raise ConfigError(f"{where}: type `{f.type}` is not one of {', '.join(sorted(FIELD_TYPES))}")
     if f.type == "enum" and not f.values:
@@ -456,11 +466,14 @@ def _grade(raw_grade: Any) -> GradeSpec:
         return GradeSpec()
     if not isinstance(raw_grade, dict):
         raise ConfigError("[grade]: must be a table")
-    _no_unknown(raw_grade, {"formula"}, "[grade]")
+    _no_unknown(raw_grade, {"formula", "profile"}, "[grade]")
     formula = _opt(raw_grade, "formula", "[grade]", int, DEFAULT_FORMULA)
     if formula not in SUPPORTED_FORMULAS:
         raise ConfigError(f"[grade] formula must be 2 or 3, not `{formula}`")
-    return GradeSpec(formula=formula)
+    profile = _opt(raw_grade, "profile", "[grade]", str)
+    if profile is not None and profile not in FIT_PROFILES:
+        raise ConfigError(f"[grade] profile must be one of {', '.join(FIT_PROFILES)}, not `{profile}`")
+    return GradeSpec(formula=formula, profile=profile)
 
 
 def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config:

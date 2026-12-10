@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .config import FIT_PROFILES
 from .grade import ORDER
 from .stats import load_per_input_ok, paired_ab_test, two_proportion_pvalue
 
@@ -11,6 +12,22 @@ DEFAULT_MAX_DROP = 5.0
 
 class FormulaMismatchError(ValueError):
     """Raised when check --baseline compares two reports graded with different formulas."""
+
+
+class ProfileRequiredError(ValueError):
+    """Raised when check --min-fit is used without a profile (neither --profile nor [grade] profile)."""
+
+
+def report_profile(rep: dict) -> str | None:
+    """Return the configured fit profile of a report ('strict'|'realtime'|'bulk'), or None."""
+    if not isinstance(rep, dict):
+        return None
+    p = (rep.get("grade") or {}).get("profile") if isinstance(rep.get("grade"), dict) else None
+    if p is None and isinstance(rep.get("config"), dict):
+        cg = rep["config"].get("grade")
+        if isinstance(cg, dict):
+            p = cg.get("profile")
+    return p if p in FIT_PROFILES else None
 
 
 def report_formulas(rep: dict) -> set[int]:
@@ -53,9 +70,23 @@ def _baseline_drop_is_significant(rep: dict, baseline: dict, scraper_name: str, 
 
 def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None, scrapers: list[str] | None = None,
           max_drop: float = DEFAULT_MAX_DROP, allow_ungraded: bool = False, *,
+          min_fit: str | None = None, profile: str | None = None,
           significant: bool = False, max_p95_s: float | None = None, max_cost_per_1k: float | None = None,
           alpha: float = 0.05, report_dir: Path | None = None, baseline_dir: Path | None = None) -> list[str]:
     """Returns the problems (empty = pass). Reads only keys schema 1/2/3 define; unknown keys are ignored."""
+    eff_profile: str | None = None
+    if profile is not None:
+        if profile not in FIT_PROFILES:
+            raise ProfileRequiredError(f"unknown fit profile {profile!r}; choose one of {', '.join(FIT_PROFILES)}")
+        eff_profile = profile
+    if min_fit is not None:
+        if eff_profile is None:
+            eff_profile = report_profile(rep)
+        if eff_profile is None:
+            raise ProfileRequiredError(
+                "no fit profile selected for --min-fit: pass --profile strict|realtime|bulk "
+                "or set [grade] profile in scrapeoff.toml"
+            )
     if baseline is not None:
         rf = report_formulas(rep)
         bf = report_formulas(baseline)
@@ -91,6 +122,16 @@ def check(rep: dict, min_grade: str | None = None, baseline: dict | None = None,
                     problems.append(f"{n}: ungraded ({g.get('reason') or 'no reason given'})")
             elif _letter_rank(letter) > _letter_rank(min_grade):
                 problems.append(f"{n}: grade {letter}, needs {min_grade} or better (score {score})")
+        if min_fit and eff_profile is not None:
+            fit_map = g.get("fit")
+            fit_g = fit_map.get(eff_profile) if isinstance(fit_map, dict) else None
+            fit_letter = fit_g.get("letter") if isinstance(fit_g, dict) else None
+            fit_score = fit_g.get("score") if isinstance(fit_g, dict) else None
+            if fit_letter is None:
+                if not allow_ungraded:
+                    problems.append(f"{n}: fit {eff_profile} ungraded ({g.get('reason') or 'no fit grade in report'})")
+            elif _letter_rank(fit_letter) > _letter_rank(min_fit):
+                problems.append(f"{n}: fit {eff_profile} grade {fit_letter}, needs {min_fit} or better (score {fit_score})")
         if max_p95_s is not None:
             p95 = ((s.get("speed") or {}).get("latency_s") or {}).get("p95")
             if isinstance(p95, (int, float)) and p95 > max_p95_s:
