@@ -231,7 +231,7 @@ def init_config(sample: Path, out: Path, force: bool = False) -> str:
              key_line,
              "repeats = 2",
              "repeat_delay_s = 600",
-             "timeout_s = 900", "",
+             "timeout_s = 300", "",
              "[fields]"]
     for f in fields:
         attrs = [f'type = "{f["type"]}"']

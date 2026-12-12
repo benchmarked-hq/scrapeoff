@@ -19,6 +19,11 @@ def norm_text(v) -> str:
     return " ".join(s.casefold().split())
 
 
+def key_suffix(values) -> str:
+    """The extra parts of a composite key, normalized and joined, appended to the first part's key text."""
+    return "".join("\x1f" + ("" if v is None else norm_text(v)) for v in values)
+
+
 _URL_START_RE = re.compile(r"^(?:https?:)?//|^www\.", re.I)
 _TOKEN_RE = re.compile(r"\d+|[^\W\d_]+")
 

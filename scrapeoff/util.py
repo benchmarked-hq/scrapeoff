@@ -173,11 +173,14 @@ def run_net_seconds(run: dict) -> float:
     return net if 0 < net <= wall else wall
 
 
-def link_note(rows: int, linked: int, examples: list, has_rule: bool) -> str | None:
+def link_note(rows: int, linked: int, examples: list, has_rule: bool, unlinked_errors: int = 0) -> str | None:
     """A loud sentence when many rows could not be tied to an input (they count as noise and drag coverage down)."""
     if rows < 10 or linked >= 0.9 * rows:
         return None
     lost = rows - linked
+    if unlinked_errors >= lost:   # no link rule helps: the scraper must write the input into its error rows
+        return (f"{lost} unlinked rows are error rows without the input field: put the input in them "
+                f"({lost * 100 // rows}% of {rows} rows count as noise and coverage drops)")
     ex = ", ".join(f'"{e}"' for e in examples)
     hint = ("the `link` rule found no input for them" if has_rule
             else 'set `link = "prefix"`, `"contains"` or `"regex:<pattern>"` on the scraper')

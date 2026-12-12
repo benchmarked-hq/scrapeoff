@@ -21,10 +21,10 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | `name` | required | shown on the report |
 | `inputs` | required | `inputs.txt` (one input per line) or `inputs.jsonl` (`{"input": "...", "key": "..."}` per line). Empty lines are skipped; a repeated input is an error. 20 or more for a grade |
 | `mode` | `detail` | `detail`: one row expected per input (product pages, app pages). `list`: many rows per input (searches, category pages). `page`: one whole page per input (markdown, HTML or text), judged as a document, see [Page mode](#page-mode) |
-| `key` | none | a declared field that identifies a row; rows are matched across scrapers and repeats by it, and duplicates inside a run are counted |
+| `key` | none | a declared field that identifies a row; rows are matched across scrapers and repeats by it, and duplicates inside a run are counted. A list makes a composite key, `key = ["product_id", "list", "category"]`: two rows are the same only when every part is equal (one product in two lists is two rows). The first part must be declared in `[fields]` and is the one checked like a key; the others are read from the row by name (or through `map`) and may be undeclared |
 | `repeats` | `2` | 1 to 20; 2 or more for a grade |
 | `repeat_delay_s` | `600` | pause between repeats, 0 to 86400. 0 gives a warning: caches make stability and speed look better |
-| `timeout_s` | `900` | per run, 10 to 86400; a run over it is stopped and counted as `timeout` |
+| `timeout_s` | `300` | per run, 10 to 86400; a run over it is stopped and counted as `timeout` (900 before 3.3.0) |
 | `parallel` | `1` | 1 to 32: how many command scrapers of one repeat run at the same time. Results and report are the same as one by one. Apify runs still go one by one, so the money cap is shared run by run (in 0.1.x any Apify scraper switched `parallel` off for everyone) |
 | `truth` | none | optional `truth.jsonl` of known correct values, one object per line with `"input"` (or the bench key) and our field names: `{"input": "284815942", "title": "Google"}`. Adds the `correctness` measure (not part of the grade). In page mode it holds snippets instead, see [Page mode](#page-mode) |
 | `sla_s` | none | page mode: a latency limit in seconds (above 0, at most 86400). Adds `coverage_within_sla`: clean pages that arrived within the limit |
@@ -35,6 +35,8 @@ scrapeoff 2.0 reads the same `config_version = 1` as 0.1.x; every key added in 2
 | `breaker_fail_rate` | `0.40` | it trips when more than this share of the window was 429, 503 or a block page |
 | `breaker_consecutive_429` | `10` | it also trips after this many 429 answers in a row |
 | `speed_class` | `"none"` | `"api"`, `"http"`, `"browser"`, `"search"`, or `"none"`. Sets the logarithmic throughput bands for the `SPD[class]` sub-grade (`"none"` emits raw inputs/min and peer slowdown only) |
+| `rows_describe_pages` | `false` | `true` for a tool whose rows say what a page is (a page checker: `verdict = "soft_block"`, `reason = "access-denied ..."`). Block-page words in such rows are the answer, not a fake: the block-text scan and the hollow rule do not run on rows. Every other fake check still does |
+| `error_rows` | `{}` | `{ <field> = [<values>] }`, e.g. `error_rows = { verdict = ["fetch_error"] }`: a row whose declared field holds one of the values is a declared error row. It counts against coverage (never good) and is never fake, like a row with an `error` field |
 | `gone_when` | `[]` | list of `{ field = "...", equals = ... }` tables (OR). An input matching any rule where no scraper got a good row is marked gone and excluded from coverage and `r_req_fail` (page mode also treats HTTP 404/410 as gone) |
 
 ## `[grade]`
@@ -260,6 +262,7 @@ fields, types, a key and `required` guesses. Check the types, write `inputs.txt`
 - **Batch mode and the realtime fit.** A batch scraper (one run for all inputs) has no per-input time, so `p95` is unmeasured and the **realtime** fit grade is capped at C (`p95 unmeasured`). Only `fit.realtime` is affected; the canonical grade, `strict` and `bulk` are not.
 - **Speed** uses Apify's own start-to-finish time per run (`startedAt` to `finishedAt`); queueing, polling and downloading are left out and shown as `speed.platform_overhead_s`. The container start inside the run still counts.
 - **Declared error rows** (`error`, `errorMessage`, `errors`) are not fake: they count against coverage only (unless the row also carries real data).
+- **Error rows carry the input too.** A declared error row ("not finished", "not found") needs the same `input_field` as the good rows. Without it the row answers no input and counts as an unlinked row against integrity; no `link` rule helps, the fix is in the scraper.
 - **`constant_value`** is judged across inputs: a value that is constant inside one input (a hotel name on all its reviews) is fine.
 - Every report also writes `grade.txt`, the same lines as the CLI summary, for scripts that wait on a run.
 - **Dead inputs (`check_inputs`, default `true`).** Before a run, every URL input is looked at once (`HEAD`, then a 2 KB `GET` if `HEAD` is refused; 10 s; 4 at a time). Dead = 404 or 410, a name that does not resolve, or a timeout twice. A site that answers 403 or 500 is alive (it blocks) and stays in. The result is saved as `input_check` in `report.json`. After grading, an input is **dead for everyone** when no scraper got a good row and the check found it dead, or at least two scrapers all returned no rows or only error rows. Such inputs leave coverage for every scraper and are listed under `inputs.dead` (with a note). A single scraper is never believed on its own word: alone, it needs the check. Turn off with `check_inputs = false` under `[bench]`.

@@ -14,6 +14,20 @@ How a run goes:
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-dark.png"><img src="https://raw.githubusercontent.com/benchmarked-hq/scrapeoff/main/docs/poze/flow-light.png" alt="How scrapeoff works in three steps: list your scrapers in one small file, run them side by side on the same inputs twice, then every row is read and graded A to F with a badge and a report"></picture>
 
+## What's new in 3.3
+
+Fixes from grading 39 real tools at a 5-minute limit. The main grade formula does not change.
+
+- **Real rows are no longer fake for a phrase in their text.** An ad that says "members only", a job listing
+  "scheduled maintenance" among its skills, a review answer saying "pas disponibles": a row is fake when the block
+  text is its content, not when one text field of a full row mentions the phrase. Block pages stored as rows stay fake.
+- **`timeout_s` defaults to 300 seconds** (was 900). An explicit value still wins.
+- **Rows that describe pages.** For a page checker, `[bench] rows_describe_pages = true` turns off the block-text scan
+  and the hollow rule; `error_rows = { verdict = ["fetch_error"] }` declares which rows are error rows.
+- **Composite key.** `key = ["product_id", "list", "category"]`: one item in two lists is not a duplicate.
+- **The fill-rate cap names the field** ("lowest: salary 82%"), and rows are judged with falseok 0.8.
+  See [CHANGELOG.md](https://github.com/benchmarked-hq/scrapeoff/blob/main/CHANGELOG.md).
+
 ## What's new in 3.2
 
 Two gaps found grading real Apify actors. The main grade formula does not change.
@@ -150,7 +164,7 @@ mode = "detail"            # detail: one row per input; list: many rows per inpu
 key = "app_id"             # matches rows across scrapers and repeats
 repeats = 2                # 2 or more for a grade
 repeat_delay_s = 600       # pause between repeats; 0 warns (caches flatter the numbers)
-timeout_s = 900            # per run
+timeout_s = 300            # per run
 # truth = "truth.jsonl"    # optional known values: adds a correctness measure
 
 [fields]

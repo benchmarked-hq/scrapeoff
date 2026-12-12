@@ -14,6 +14,8 @@ CONFIG_VERSION = 1
 FIELD_TYPES = {"text", "document", "number", "money", "url", "date", "bool", "enum", "regex"}
 MODES = {"detail", "list", "page"}
 SPEED_CLASSES = {"api", "http", "browser", "search", "none"}
+SPEED_CLASS_WARNING = ('speed_class not set: there will be no speed letter (SPD shows inputs per minute only); '
+                       'set [bench] speed_class = "api", "http", "browser" or "search"')
 FIT_PROFILES = ("strict", "realtime", "bulk")
 FIELD_WEIGHT_MIN = 0.25
 FIELD_WEIGHT_MAX = 4.0
@@ -99,7 +101,7 @@ class BenchSpec:
     key: str | None = None
     repeats: int = 2
     repeat_delay_s: float = 600
-    timeout_s: float = 900
+    timeout_s: float = 300
     truth: str | None = None
     parallel: int = 1
     sla_s: float | None = None
@@ -112,6 +114,9 @@ class BenchSpec:
     speed_class: str = "none"
     gone_when: list[dict[str, Any]] = field(default_factory=list)
     check_inputs: bool = True      # before a run: look at every URL input once; dead ones (404/410/no DNS/timeout twice) leave coverage
+    rows_describe_pages: bool = False  # rows say what a page is (a checker): no block-text scan, no hollow rule on them
+    error_rows: dict[str, list[Any]] = field(default_factory=dict)  # field -> values that declare an error row
+    key_extra: list[str] = field(default_factory=list)  # `key = [a, b, c]`: key is a, these are b, c (read by name if undeclared)
 
 
 @dataclass
@@ -485,6 +490,33 @@ def _gone_when(raw_rules: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _key_parts(raw_key: Any) -> list[str | None]:
+    """Read `key = "id"` or `key = ["product_id", "list"]` (a composite key: rows are the same only when all parts are)."""
+    if raw_key is None or isinstance(raw_key, str):
+        return [raw_key]
+    if (not isinstance(raw_key, list) or not raw_key or not all(isinstance(k, str) and k.strip() for k in raw_key)
+            or len(set(raw_key)) != len(raw_key)):
+        raise ConfigError('[bench] key must be a field name or a list of distinct field names, e.g. ["product_id", "list"]')
+    return list(raw_key)
+
+
+def _error_rows(raw_rule: Any) -> dict[str, list[Any]]:
+    """Read `error_rows = { field = [values] }`: a row whose field holds one of the values is a declared error row."""
+    if raw_rule is None:
+        return {}
+    if not isinstance(raw_rule, dict):
+        raise ConfigError('[bench] error_rows must be a table of field = ["value", ...]')
+    out: dict[str, list[Any]] = {}
+    for fld, vals in raw_rule.items():
+        if not isinstance(vals, list) or not vals:
+            raise ConfigError(f"[bench] error_rows.{fld}: must be a non-empty list of values")
+        for v in vals:
+            if not isinstance(v, (bool, int, float, str)):
+                raise ConfigError(f"[bench] error_rows.{fld}: each value must be a bool, number, or string")
+        out[fld] = list(vals)
+    return out
+
+
 def _grade(raw_grade: Any) -> GradeSpec:
     if raw_grade is None:
         return GradeSpec()
@@ -513,7 +545,7 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         b,
         {"name", "inputs", "mode", "key", "repeats", "repeat_delay_s", "timeout_s", "truth", "parallel",
          "sla_s", "shuffle", "seed", "breaker_window", "breaker_min_pages", "breaker_fail_rate",
-         "breaker_consecutive_429", "speed_class", "gone_when", "check_inputs"},
+         "breaker_consecutive_429", "speed_class", "gone_when", "check_inputs", "rows_describe_pages", "error_rows"},
         "[bench]",
     )
     speed_class = _opt(b, "speed_class", "[bench]", str, "none")
@@ -523,10 +555,11 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         name=_need(b, "name", "[bench]", str),
         inputs=_need(b, "inputs", "[bench]", str),
         mode=_opt(b, "mode", "[bench]", str, "detail"),
-        key=_opt(b, "key", "[bench]", str),
+        key=_key_parts(b.get("key"))[0],
+        key_extra=_key_parts(b.get("key"))[1:],
         repeats=_opt(b, "repeats", "[bench]", int, 2),
         repeat_delay_s=_opt(b, "repeat_delay_s", "[bench]", float, 600.0),
-        timeout_s=_opt(b, "timeout_s", "[bench]", float, 900.0),
+        timeout_s=_opt(b, "timeout_s", "[bench]", float, 300.0),
         truth=_opt(b, "truth", "[bench]", str),
         parallel=_opt(b, "parallel", "[bench]", int, 1),
         sla_s=_opt(b, "sla_s", "[bench]", float),
@@ -539,6 +572,8 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         speed_class=speed_class,
         gone_when=_gone_when(b.get("gone_when")),
         check_inputs=_opt(b, "check_inputs", "[bench]", bool, True),
+        rows_describe_pages=_opt(b, "rows_describe_pages", "[bench]", bool, False),
+        error_rows=_error_rows(b.get("error_rows")),
     )
     if bench.mode not in MODES:
         raise ConfigError(f"[bench] mode must be `detail`, `list`, or `page`, not `{bench.mode}`")
@@ -559,6 +594,9 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
     fields = {n: _field(n, s) for n, s in fields_raw.items()}
     if bench.key and bench.key not in fields:
         raise ConfigError(f"[bench] key `{bench.key}` is not declared in [fields]")
+    for f in bench.error_rows:
+        if f not in fields:
+            raise ConfigError(f"[bench] error_rows: `{f}` is not declared in [fields]")
     scr_raw = _need(raw, "scraper", path.name, list)
     scrapers = [_scraper(i, s) for i, s in enumerate(scr_raw)]
     names = [s.name for s in scrapers]
@@ -576,6 +614,8 @@ def from_raw(raw: dict, path: Path, inputs: list[Input] | None = None) -> Config
         cfg.warnings.append(f"repeats = {bench.repeats}: no grade (needs {MIN_GRADED_REPEATS})")
     if len(inputs) < MIN_GRADED_INPUTS:
         cfg.warnings.append(f"{len(inputs)} inputs: no grade (needs {MIN_GRADED_INPUTS})")
+    if "speed_class" not in b:
+        cfg.warnings.append(SPEED_CLASS_WARNING)
     if bench.repeats > 1 and bench.repeat_delay_s == 0:
         cfg.warnings.append("repeat_delay_s = 0: caches can make stability and speed look better than they are")
     for s in scrapers:

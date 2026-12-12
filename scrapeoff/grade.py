@@ -286,15 +286,20 @@ def _cost_axis(m: dict) -> dict:
         or isinstance(usd_1k, bool)
         or not math.isfinite(float(usd_1k))
     ):
-        return {
+        # money spent and not one good row (a run cut by the clock): no figure per 1,000 rows, say why
+        no_rows = basis is not None and usd_1k is None and (m.get("rows") or {}).get("good") == 0
+        out = {
             "score": None,
             "letter": None,
-            "display": "?",
+            "display": "n/a" if no_rows else "?",
             "declared": basis == "declared",
             "small_sample": small_sample,
             "usd_per_1k_good_rows": float(usd_1k) if isinstance(usd_1k, (int, float)) and not isinstance(usd_1k, bool) else None,
             "basis": basis,
         }
+        if no_rows:
+            out["reason"] = "no rows"
+        return out
     v = max(0.0, float(usd_1k))
     if v <= 0.0:
         score = 100.0
@@ -337,6 +342,7 @@ def _canonical_cap_entries(
     s_runs: float,
     s_rows_vals: float,
     include_fake: bool = True,
+    req_min_field: str | None = None,
 ) -> list[tuple[str, str]]:
     """Return list of (max_letter, reason) for Formula 3 canonical caps."""
     entries: list[tuple[str, str]] = []
@@ -357,10 +363,12 @@ def _canonical_cap_entries(
         entries.append(("C", "effective coverage under 90%: at most C"))
 
     if req_min is not None:
+        # floor, so a field under 90% never shows as "90%"
+        lowest = f" (lowest: {req_min_field} {math.floor(req_min * 100 + 1e-9)}%)" if req_min_field else ""
         if req_min < 0.75:
-            entries.append(("F", "required field fill rate under 75% over linked rows: F"))
+            entries.append(("F", "required field fill rate under 75% over linked rows: F" + lowest))
         elif req_min < 0.90:
-            entries.append(("C", "required field fill rate under 90% over linked rows: at most C"))
+            entries.append(("C", "required field fill rate under 90% over linked rows: at most C" + lowest))
 
     if good_rows_val < 0.75:
         entries.append(("F", "good rows under 75%: F"))
@@ -390,6 +398,8 @@ def _apply_cap_entries(score: float, entries: list[tuple[str, str]]) -> tuple[st
 
 
 def _cap_limit_from_msg(msg: str) -> str | None:
+    if msg.endswith(")") and " (lowest: " in msg:
+        msg = msg[: msg.rindex(" (lowest: ")]
     if msg.endswith(": F"):
         return "F"
     if msg.endswith(": at most D"):
@@ -412,6 +422,7 @@ def _apply_formula3_caps(
     dead_fields: list[str],
     s_runs: float,
     s_rows_vals: float,
+    req_min_field: str | None = None,
 ) -> tuple[str, list[str]]:
     entries = _canonical_cap_entries(
         c=c,
@@ -423,6 +434,7 @@ def _apply_formula3_caps(
         s_runs=s_runs,
         s_rows_vals=s_rows_vals,
         include_fake=True,
+        req_min_field=req_min_field,
     )
     return _apply_cap_entries(score, entries)
 
@@ -534,6 +546,7 @@ def _fit_grades(
     s_vals: float,
     axes: dict,
     graded: bool,
+    req_min_field: str | None = None,
 ) -> dict:
     """Compute fit grades for the three built-in profiles: strict, realtime, bulk."""
     t_timeout, t_429, _jitter, _m_health = _speed_health_rates(m)
@@ -598,12 +611,12 @@ def _fit_grades(
     canon_all = _canonical_cap_entries(
         c=c, f_eff=f_eff, fake_count=fake_cnt, req_min=req_min,
         good_rows_val=good_rows_val, dead_fields=dead_fields,
-        s_runs=s_runs, s_rows_vals=s_rows * s_vals, include_fake=True,
+        s_runs=s_runs, s_rows_vals=s_rows * s_vals, include_fake=True, req_min_field=req_min_field,
     )
     canon_no_fake = _canonical_cap_entries(
         c=c, f_eff=f_eff, fake_count=fake_cnt, req_min=req_min,
         good_rows_val=good_rows_val, dead_fields=dead_fields,
-        s_runs=s_runs, s_rows_vals=s_rows * s_vals, include_fake=False,
+        s_runs=s_runs, s_rows_vals=s_rows * s_vals, include_fake=False, req_min_field=req_min_field,
     )
 
     strict_entries: list[tuple[str, str]] = []
@@ -722,6 +735,8 @@ def _grade_formula3(
     }
 
     req_min = m.get("required_min_linked")
+    req_min_field = m.get("required_min_linked_field") if req_min is not None else None
+    req_min_field = req_min_field if isinstance(req_min_field, str) else None
     if req_min is None:
         req_min = m.get("required_min")
     req_min_f = float(req_min) if isinstance(req_min, (int, float)) else None
@@ -768,6 +783,7 @@ def _grade_formula3(
         dead_fields=dead_fields,
         s_runs=s_runs,
         s_rows_vals=s_rows * s_vals,
+        req_min_field=req_min_field,
     )
     out["letter"] = letter
     out["caps"] = caps
@@ -788,6 +804,7 @@ def _grade_formula3(
         s_vals=s_vals,
         axes=axes,
         graded=True,
+        req_min_field=req_min_field,
     )
 
     # Grade confidence band from input-level Wilson 95% bounds on coverage

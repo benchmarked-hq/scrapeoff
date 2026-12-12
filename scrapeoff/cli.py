@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__
 from .bench import link_stats, run_bench
-from .config import ConfigError, load
+from .config import SPEED_CLASS_WARNING, ConfigError, load
 from .runners.apify import ApifyError, ApifyRunner, Client
 from .report import (
     REDACTED, ROWS_FILE, SecretInOutput, StreamingRowsWriter, assert_no_secrets, build, build_from_eval,
@@ -271,6 +271,8 @@ def _load_cfg(path):
     except ConfigError as e:
         _say(f"scrapeoff: {e}")
         return None
+    if SPEED_CLASS_WARNING in cfg.warnings:   # `run` prints every warning itself; report and measure only this one
+        _say(f"warning: {SPEED_CLASS_WARNING}")
     return cfg
 
 

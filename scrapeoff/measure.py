@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from .config import Config, ScraperSpec
 from . import blocks
 from .fields import check, is_filler, is_url
-from .link import norm_text, norm_url
+from .link import key_suffix, norm_text, norm_url
 from .runners.apify import APIFY_COST_BASES
 from .stats import latency_percentiles, wilson_ci
 from .util import get_path, link_note, run_net_seconds
@@ -98,6 +98,8 @@ def view_rows(cfg: Config, scraper: ScraperSpec, rows: list[dict]) -> list[RowVi
                 key = norm_url(kv) or norm_text(kv)
             else:
                 key = norm_text(kv)
+            if cfg.bench.key_extra:
+                key += key_suffix(get_path(raw, scraper.field_path(f)) for f in cfg.bench.key_extra)
         out.append(RowView(r["run"], r["scraper"], r["repeat"], r["input_index"], raw, vals, valid, key))
     return out
 
@@ -120,50 +122,55 @@ def mark_fakes(cfg: Config, views: list[RowView]) -> None:
     deferred_weak_title: dict[int, list[tuple[RowView, str]]] = defaultdict(list)
 
     for v in views:
-        strong = weak_other = weak_title = None
+        strong = strong_title = weak_other = weak_title = weak_other_key = None
         rich = False
-        for k, val in v.raw.items():
+        # a row the scraper declares an error is an error row (mark_good), never a block page: no block scan
+        declared_error = any(not is_filler(v.raw.get(k)) for k in ERROR_KEYS) or _rule_error(cfg, v)
+        for k, val in ([] if (declared_error or cfg.bench.rows_describe_pages) else v.raw.items()):
             if isinstance(val, str):
                 h = check_block(val)
+                is_title_key = k in title_raw_keys or (isinstance(k, str) and k.endswith(_TITLE_SUFFIXES))
                 if h is None:
                     rich = rich or (len(val) >= blocks.RICH_TEXT and not is_url(val))
-                elif h[0] == "strong":
-                    strong = h[1]
+                elif h[0] == "strong" and is_title_key:
+                    strong_title = h[1]
                     break
-                elif k in title_raw_keys or (isinstance(k, str) and k.endswith(_TITLE_SUFFIXES)):
+                elif h[0] == "strong":
+                    strong = strong or h[1]
+                elif is_title_key:
                     weak_title = weak_title or h[1]
-                else:
-                    weak_other = weak_other or h[1]
+                elif weak_other is None:
+                    weak_other, weak_other_key = h[1], k
             elif isinstance(val, (dict, list)):
                 for s in _strings(val, 1):
                     h = check_block(s)
                     if h is None:
                         rich = rich or (len(s) >= blocks.RICH_TEXT and not is_url(s))
                     elif h[0] == "strong":
-                        strong = h[1]
-                        break
+                        strong = strong or h[1]
                     else:
                         weak_other = weak_other or h[1]
-                if strong is not None:
-                    break
-        if strong:
+        if strong_title:
+            v.fake.append(f"block_text:{strong_title[:40]}")
+        elif strong and not rich:      # a strong phrase next to real long text elsewhere is a mention, not the content
             v.fake.append(f"block_text:{strong[:40]}")
-        elif weak_other and not rich:
-            v.fake.append(f"block_text:{weak_other[:40]}")
-        elif weak_title and not rich:
+        elif (weak_other or weak_title) and not rich:
+            hit_txt = weak_other or weak_title
+            skip = scraper.field_path if scraper else (lambda f: f)
             other_valid_non_key = 0
             other_valid_text = 0
             for f, sp in cfg.fields.items():
-                if f == cfg.bench.key or f in TITLE_LIKE:
+                if f == cfg.bench.key or f in TITLE_LIKE or (weak_other and skip(f) == weak_other_key):
                     continue
                 if v.valid[f][0]:
                     other_valid_non_key += 1
                     if sp.type == "text":
                         other_valid_text += 1
+            # a weak hit on a row that holds other data counts only when it repeats across inputs (below)
             if other_valid_text >= 1 or other_valid_non_key >= 2:
-                deferred_weak_title[v.run].append((v, weak_title))
+                deferred_weak_title[v.run].append((v, hit_txt))
             else:
-                v.fake.append(f"block_text:{weak_title[:40]}")
+                v.fake.append(f"block_text:{hit_txt[:40]}")
         for f, spec in cfg.fields.items():
             val = v.values.get(f)
             if spec.type == "text" and isinstance(val, str) and blocks.is_fake_markup(
@@ -258,7 +265,7 @@ def mark_hollow(cfg: Config, views: list[RowView]) -> None:
     stays active above 50% block rate, and exempts valid minority subtypes on polymorphic schemas.
     """
     n = len(views)
-    if n < HOLLOW_MIN_ROWS:
+    if n < HOLLOW_MIN_ROWS or cfg.bench.rows_describe_pages:
         return
     fnames = list(cfg.fields)
     counts = [sum(1 for f in fnames if v.valid[f][0]) for v in views]
@@ -284,6 +291,11 @@ def mark_hollow(cfg: Config, views: list[RowView]) -> None:
             v.fake.append(f"hollow:{u_filled}/{len(usual)}")
 
 
+def _rule_error(cfg: Config, v: RowView) -> bool:
+    """True when the row matches `[bench] error_rows`: the config declares it an error row (never good, never fake)."""
+    return any(v.values.get(f) in vals for f, vals in cfg.bench.error_rows.items())
+
+
 def mark_good(cfg: Config, views: list[RowView]) -> None:
     required = [f for f, s in cfg.fields.items() if s.required]
     seen: set[tuple] = set()
@@ -293,10 +305,11 @@ def mark_good(cfg: Config, views: list[RowView]) -> None:
                 k = (v.run, v.key)
                 v.duplicate = k in seen
                 seen.add(k)
-        v.error_row = any(not is_filler(v.raw.get(k)) for k in ERROR_KEYS)
-        if v.error_row and v.fake and sum(1 for ok, _ in v.valid.values() if ok) < HOLLOW_MIN_FIELDS:
+        by_rule = _rule_error(cfg, v)
+        v.error_row = by_rule or any(not is_filler(v.raw.get(k)) for k in ERROR_KEYS)
+        if v.error_row and v.fake and (by_rule or sum(1 for ok, _ in v.valid.values() if ok) < HOLLOW_MIN_FIELDS):
             v.fake = []   # a declared error row is honest, not fake (a row that also carries real data keeps its verdict)
-        v.good = (v.input_index is not None and not v.fake and not v.duplicate
+        v.good = (v.input_index is not None and not v.fake and not v.duplicate and not by_rule
                   and (not cfg.bench.key or v.key is not None)
                   and all(v.valid[f][0] for f in required))
 

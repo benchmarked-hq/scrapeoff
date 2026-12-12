@@ -194,7 +194,7 @@ def format_axes_text(axes: dict, *, ipm=None) -> str:
     cst = _d(axes.get("cst"))
     if cst:
         disp = cst.get("display") or cst.get("letter") or "?"
-        right.append(f"CST:{disp}")
+        right.append(f"CST:{disp}" + (f" ({cst['reason']})" if cst.get("reason") else ""))
     if left and right:
         return " ".join(left) + " | " + " ".join(right)
     return " ".join(left + right)

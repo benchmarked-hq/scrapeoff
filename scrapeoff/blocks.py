@@ -8,6 +8,8 @@
 
 Long texts (> SCAN_ALL chars) are searched only in their first SCAN_HEAD chars: a real description that mentions
 "you have been blocked" in its middle is not a block page; a block page starts with its message.
+For the same reason a text of >= RICH_TEXT chars that names one block phrase once, past its first MENTION_AFTER chars
+("... Rewards members only. Ends 1/10/27 ..." deep in an ad's text), is real text that mentions it: no hit.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ SCAN_ALL = 1000
 SCAN_HEAD = 400
 STRONG_EXTRA = 10            # a phrase hit is strong when the string holds >= this many other letters
 RICH_TEXT = 200              # a string this long, with no hit, is real content: weak hits in the row are ignored
+MENTION_AFTER = 100          # one phrase starting this far into a long text is a mention, not a block message
 
 # Sentences that only block, login-wall, rate-limit and not-found pages say. Searched inside text, case ignored.
 PHRASES = [
@@ -350,6 +353,19 @@ def is_fake_markup(s: str, *, is_title: bool = False, check_block=None) -> bool:
     return False
 
 
+def _one_late_phrase(window: str, extra_rx) -> bool:
+    """True when the window holds exactly one block phrase (overlapping matches count once) starting past MENTION_AFTER."""
+    spans = sorted(m.span() for rx in (PHRASES_RX, extra_rx) if rx is not None for m in rx.finditer(window))
+    if not spans:
+        return False
+    first_start, end = spans[0]
+    for a, b in spans[1:]:
+        if a >= end:
+            return False
+        end = max(end, b)
+    return first_start >= MENTION_AFTER
+
+
 def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool) -> tuple[str, str] | None:
     if len(s) < 3:
         return None
@@ -372,6 +388,8 @@ def _hit_uncached(s: str, extra_rx, prefilter_rx: re.Pattern, extra_in_pre: bool
         if prefilter_rx.search(wlow) is None:
             if extra_in_pre or extra_rx is None or extra_rx.search(window) is None:
                 need_phrase_scan = False
+    if need_phrase_scan and len(window) >= RICH_TEXT and _one_late_phrase(window, extra_rx):
+        need_phrase_scan = False
     if need_phrase_scan:
         found = None
         for piece in _PIECES.split(window):

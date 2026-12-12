@@ -191,7 +191,7 @@ class RunnerTests(unittest.TestCase):
         start = [c for c in fc.calls if c[1] == "/acts/ACT1/runs"][0]
         self.assertEqual(start[3], {"ids": ["X1", "X2", "X3"], "n": 3})
         self.assertEqual(start[2]["maxTotalChargeUsd"], "0.5000")   # cap split over 2 runs
-        self.assertEqual(start[2]["timeout"], 900)
+        self.assertEqual(start[2]["timeout"], 300)
         r = res.runs[0]
         self.assertEqual((r.status, len(r.rows)), ("ok", 3))
         self.assertFalse(r.cost["provisional"])

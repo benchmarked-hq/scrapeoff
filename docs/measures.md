@@ -81,6 +81,7 @@ they took the fake count from 236 and 238 to 0.
 ## Per scraper
 - `coverage` = sum over repeats of inputs with >= 1 good row / (inputs x repeats). Failed runs count as 0. Has a
   `wilson_95` interval (below).
+- The time limit is part of coverage: an input a run did not reach before `timeout_s` stopped it is a missed input, the same as one the scraper failed on. The same scraper can grade lower with more inputs per run when the limit, not the data, decides how many it answers.
 - `good_rows` = good rows / (returned rows - error rows). An error row has a non-empty `error`, `errorMessage`,
   `error_message`, `#error` or `errors` and is not good: the scraper said plainly the input failed. It still loses
   coverage, like a scraper that says nothing; it just does not also count as a bad row. Has a `wilson_95` interval.

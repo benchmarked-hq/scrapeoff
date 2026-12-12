@@ -36,6 +36,7 @@ from .fields import (
     parse_number,
 )
 from .link import Linker
+from .link import key_suffix
 from .link import norm_text as link_norm_text
 from .link import norm_url
 from .runners.apify import APIFY_COST_BASES
@@ -686,6 +687,11 @@ class _ScraperState:
                 self.flat_field_keys.append(None)
                 self.field_extractors.append(compile_path(p))
         self.all_flat = all(k is not None for k in self.flat_field_keys)
+        # raw key -> bits of the fields read straight from it (a weak hit's own field is not "other data")
+        self.flat_key_bits: dict[str, int] = {}
+        for j, k in enumerate(self.flat_field_keys):
+            if k is not None:
+                self.flat_key_bits[k] = self.flat_key_bits.get(k, 0) | (1 << j)
         self.title_raw_keys = set(TITLE_LIKE)
         for f in TITLE_LIKE:
             if f in field_names:
@@ -749,7 +755,10 @@ class _ScraperState:
 
 
 def _scan_block_text_nested(val, check_block, block_cache_get, rich: bool, weak: str | None, start_depth: int = 1):
-    """Fallback DFS scan for nested dict/list values inside raw (depth start_depth..MAX_SCAN_DEPTH)."""
+    """Fallback DFS scan for nested dict/list values inside raw (depth start_depth..MAX_SCAN_DEPTH).
+
+    Scans everything (a strong hit counts only when the row has no rich text): returns (first strong, rich, weak)."""
+    strong = None
     rich_len = blocks.RICH_TEXT
     scan_all = blocks.SCAN_ALL
     scan_head = blocks.SCAN_HEAD
@@ -773,7 +782,8 @@ def _scan_block_text_nested(val, check_block, block_cache_get, rich: bool, weak:
                     if not rich and ls >= rich_len and not is_url(cur):
                         rich = True
                 elif h[0] == "strong":
-                    return h[1], rich, weak
+                    if strong is None:
+                        strong = h[1]
                 elif weak is None:
                     weak = h[1]
         elif depth < MAX_SCAN_DEPTH:
@@ -792,10 +802,11 @@ def _scan_block_text_nested(val, check_block, block_cache_get, rich: bool, weak:
                 if not rich and len(cur) >= rich_len and not is_url(cur):
                     rich = True
             elif h[0] == "strong":
-                return h[1], rich, weak
+                if strong is None:
+                    strong = h[1]
             elif weak is None:
                 weak = h[1]
-    return None, rich, weak
+    return strong, rich, weak
 
 
 def _iter_jsonl_gz_batches(path: Path, *, skip_row_hash: bool = False):
@@ -1195,8 +1206,14 @@ def _evaluate_core(
     all_fields_mask = (1 << n_fields) - 1
     key_idx = field_names.index(key_name) if key_name else -1
     key_is_url = key_idx >= 0 and field_specs[key_idx].type == "url"
+    describe_pages = cfg.bench.rows_describe_pages
+    # [bench] error_rows: (field position, its values); err flag 2 = declared by the config, never good nor fake
+    err_rule = tuple((field_names.index(f), tuple(v)) for f, v in cfg.bench.error_rows.items())
+    # `key = [a, b, c]`: per scraper, readers of the parts after the first (appended to the key text)
+    key_extra_exts = ({s.name: tuple(compile_path(s.field_path(f)) for f in cfg.bench.key_extra) for s in cfg.scrapers}
+                      if cfg.bench.key_extra else None)
 
-    fo_search = block_rx.search if (has_falseok_data and block_rx is not None) else None
+    fo_search =block_rx.search if (has_falseok_data and block_rx is not None) else None
     fo_skip_digits = (not bool(re.search(r"\\d|[0-9]", block_rx.pattern))) if (fo_search is not None) else False
 
     codecs_list = [
@@ -1327,15 +1344,7 @@ def _evaluate_core(
                     "field": f_name,
                     "message": f'{buf.fo_block_hits} {noun} block-page text, e.g. {f_name} = "{ex_val}"',
                 })
-            if rcount >= 3 and buf.fo_nonempty_mask != all_fields_mask:
-                ne_mask = buf.fo_nonempty_mask
-                for j, fname in enumerate(field_names):
-                    if not (ne_mask & (1 << j)):
-                        issues.append({
-                            "kind": "field_emptied",
-                            "field": fname,
-                            "message": f"{fname}: empty in all {rcount} rows",
-                        })
+            # A field empty in every row with no earlier run is only a note in falseok >= 0.8.1, never an issue.
             if issues:
                 st.falseok_issues[buf.run_idx] = issues[:10]
         # Release per-run buffers immediately
@@ -1373,10 +1382,12 @@ def _evaluate_core(
     st_all_flat = False
     st_flat_keys = None
     st_field_exts = None
+    st_key_exts = None
     st_failures = None
     st_vcounts = None
     st_codes_app = None
     st_title_raw_keys = None
+    st_flat_key_bits = None
     st_inp_copied = None
     st_gidx_app = None
     st_run_app = None
@@ -1414,10 +1425,12 @@ def _evaluate_core(
                     st_all_flat = st.all_flat
                     st_flat_keys = st.flat_field_keys
                     st_field_exts = st.field_extractors
+                    st_key_exts = key_extra_exts[sname] if key_extra_exts is not None else None
                     st_failures = st.field_failures
                     st_vcounts = st.field_valid_counts
                     st_codes_app = [c.append if c is not None else None for c in st.codes]
                     st_title_raw_keys = st.title_raw_keys
+                    st_flat_key_bits = st.flat_key_bits
                     st_inp_copied = st.input_copied_indices
                     st_gidx_app = st.global_idx.append
                     st_run_app = st.run_arr.append
@@ -1652,6 +1665,8 @@ def _evaluate_core(
                             kstr = norm_url(kv) or (_fast_link_norm(kv) if type(kv) is str else link_norm_text(kv))
                         else:
                             kstr = _fast_link_norm(kv) if type(kv) is str else link_norm_text(kv)
+                    if st_key_exts is not None:
+                        kstr = kstr + key_suffix([e(raw) for e in st_key_exts])
                     kid = key_to_id_get(kstr)
                     if kid is None:
                         kid = len(id_to_key)
@@ -1664,13 +1679,33 @@ def _evaluate_core(
                 if is_page_mode and inp_idx is not None and 0 <= inp_idx < n_inputs:
                     page_raw_rows[cur_sname][inp_idx] = raw
 
-                # 1) block_text scan with inlined cache lookup, flat-list fast path & early exit on strong hit
+                # 0) a row the scraper declares an error is an error row, never a block page: decided before the scan
+                if raw.keys().isdisjoint(err_keys_set):
+                    is_err = False
+                else:
+                    is_err = False
+                    for ek in ERROR_KEYS:
+                        ev = raw_get(ek)
+                        if ev is not None and not is_filler_fn(ev):
+                            is_err = True
+                            break
+                err_by_rule = None
+                if err_rule:
+                    for e_j, e_vals in err_rule:
+                        if vals[e_j] in e_vals:
+                            err_by_rule = f"{field_names[e_j]}: {vals[e_j]}"
+                            is_err = True
+                            break
+
+                # 1) block_text scan with inlined cache lookup, flat-list fast path & early exit on a strong title hit
                 strong = None
+                strong_title = None
                 weak_other = None
+                weak_other_bits = 0
                 weak_title = None
                 rich = False
                 skip_doc_keys = doc_raw_keys_by_scraper.get(cur_sname) if is_page_mode else None
-                for rk_name, val in raw.items():
+                for rk_name, val in (() if (is_err or describe_pages) else raw.items()):
                     if skip_doc_keys and rk_name in skip_doc_keys:
                         continue
                     tv = type(val)
@@ -1690,14 +1725,18 @@ def _evaluate_core(
                         if h is None:
                             if not rich and ls >= rich_len and not is_url(val):
                                 rich = True
-                        elif h[0] == "strong":
-                            strong = h[1]
-                            break
                         elif rk_name in st_title_raw_keys or (type(rk_name) is str and rk_name.endswith(_TITLE_SUFFIXES)):
+                            if h[0] == "strong":
+                                strong_title = h[1]
+                                break
                             if weak_title is None:
                                 weak_title = h[1]
+                        elif h[0] == "strong":
+                            if strong is None:
+                                strong = h[1]
                         elif weak_other is None:
                             weak_other = h[1]
+                            weak_other_bits = st_flat_key_bits.get(rk_name, 0)
                     elif tv is int or val is None or tv is float or tv is bool:
                         continue
                     elif tv is list:
@@ -1719,35 +1758,36 @@ def _evaluate_core(
                                         if not rich and ls >= rich_len and not is_url(sub):
                                             rich = True
                                     elif h[0] == "strong":
-                                        strong = h[1]
-                                        break
+                                        if strong is None:
+                                            strong = h[1]
                                     elif weak_other is None:
                                         weak_other = h[1]
                             elif ts is dict or ts is list or isinstance(sub, (dict, list)):
-                                strong, rich, weak_other = _scan_block_text_nested(
+                                s2, rich, weak_other = _scan_block_text_nested(
                                     sub, check_block, block_cache_get, rich, weak_other, start_depth=2
                                 )
-                                if strong is not None:
-                                    break
-                        if strong is not None:
-                            break
+                                if strong is None:
+                                    strong = s2
                     elif tv is dict or isinstance(val, (dict, list)):
-                        strong, rich, weak_other = _scan_block_text_nested(val, check_block, block_cache_get, rich, weak_other)
-                        if strong is not None:
-                            break
-                if strong is not None:
+                        s2, rich, weak_other = _scan_block_text_nested(val, check_block, block_cache_get, rich, weak_other)
+                        if strong is None:
+                            strong = s2
+                if strong_title is not None:
+                    st_add_fake(local_idx, f"block_text:{strong_title[:40]}")
+                elif strong is not None and not rich:   # next to real long text elsewhere it is a mention
                     st_add_fake(local_idx, f"block_text:{strong[:40]}")
-                elif weak_other is not None and not rich:
-                    st_add_fake(local_idx, f"block_text:{weak_other[:40]}")
-                elif weak_title is not None and not rich:
-                    if (mask & other_non_key_text_mask) or (mask & other_non_key_mask).bit_count() >= 2:
-                        nk = _fast_link_norm(weak_title)
+                elif (weak_other is not None or weak_title is not None) and not rich:
+                    hit_txt = weak_other if weak_other is not None else weak_title
+                    m_other = mask & ~weak_other_bits if weak_other is not None else mask
+                    # a weak hit on a row that holds other data counts only when it repeats across inputs (flush_run)
+                    if (m_other & other_non_key_text_mask) or (m_other & other_non_key_mask).bit_count() >= 2:
+                        nk = _fast_link_norm(hit_txt)
                         if rbuf.weak_title_hits is None:
-                            rbuf.weak_title_hits = {nk: [(local_idx, inp_idx, weak_title)]}
+                            rbuf.weak_title_hits = {nk: [(local_idx, inp_idx, hit_txt)]}
                         else:
-                            rbuf.weak_title_hits.setdefault(nk, []).append((local_idx, inp_idx, weak_title))
+                            rbuf.weak_title_hits.setdefault(nk, []).append((local_idx, inp_idx, hit_txt))
                     else:
-                        st_add_fake(local_idx, f"block_text:{weak_title[:40]}")
+                        st_add_fake(local_idx, f"block_text:{hit_txt[:40]}")
 
                 # 2) markup
                 for j, is_t in text_pairs:
@@ -1823,20 +1863,14 @@ def _evaluate_core(
                         cur_st.row_latencies.append(float(lv))
 
                 # Error row check & capture first <=3 error strings per input (1 C isdisjoint check on clean rows)
-                if raw.keys().isdisjoint(err_keys_set):
+                if not is_err:
                     st_err_app(0)
                 else:
-                    is_err = False
-                    for ek in ERROR_KEYS:
-                        ev = raw_get(ek)
-                        if ev is not None and not is_filler_fn(ev):
-                            is_err = True
-                            break
-                    st_err_app(1 if is_err else 0)
+                    st_err_app(1 if err_by_rule is None else 2)
                     if is_err and inp_idx is not None and 0 <= inp_idx < n_inputs:
                         elst = st_per_in_errors.get(inp_idx)
                         if elst is None or len(elst) < 3:
-                            emsg = next((str(raw[k])[:200] for k in ERROR_KEYS if raw_get(k)), "error row")
+                            emsg = next((str(raw[k])[:200] for k in ERROR_KEYS if raw_get(k)), err_by_rule or "error row")
                             if elst is None:
                                 st_per_in_errors[inp_idx] = [emsg]
                             elif emsg not in elst:
@@ -1908,7 +1942,7 @@ def _evaluate_core(
         st = states[s.name]
         n = st.row_count
 
-        if n >= HOLLOW_MIN_ROWS:
+        if n >= HOLLOW_MIN_ROWS and not describe_pages:
             mask_arr = st.mask_arr
             mask_counts = Counter(mask_arr)
             pop_counts = [0] * n_fields
@@ -1960,7 +1994,7 @@ def _evaluate_core(
             # A row that declares its own error (blocked, dead, cut by the clock) is honest, not fake: it only
             # counts against coverage. A row that also carries real data (>= HOLLOW_MIN_FIELDS fields) keeps its verdict.
             err_c, mask_c = st.err_arr, st.mask_arr
-            for li in [li for li in st.fake_map if err_c[li] and mask_c[li].bit_count() < HOLLOW_MIN_FIELDS]:
+            for li in [li for li in st.fake_map if err_c[li] == 2 or (err_c[li] and mask_c[li].bit_count() < HOLLOW_MIN_FIELDS)]:
                 del st.fake_map[li]
 
         good_arr = bytearray(n)
@@ -2062,6 +2096,7 @@ def _evaluate_core(
                 and not is_dup
                 and (not has_key or key_arr[i] >= 0)
                 and ((mask_arr[i] & req_mask) == req_mask)
+                and err_arr[i] != 2
             )
             if is_good:
                 good_arr[i] = 1
@@ -2379,11 +2414,14 @@ def _evaluate_core(
             if (use_f3 and linked_non_gone > 0 and req_indices)
             else None
         )
+        req_min_linked_field = None
         if use_f3 and linked_non_gone > 0 and req_indices:
             req_linked_rates_by_scraper[s.name] = {
                 field_names[rj]: req_linked_valid[rk_i] / linked_non_gone
                 for rk_i, rj in enumerate(req_indices)
             }
+            # name of the worst required field (first one on ties), shown in the fill-rate cap reason
+            req_min_linked_field = field_names[req_indices[req_linked_valid.index(min(req_linked_valid))]]
 
         per_in_dur: dict[int, float] = {}
         run_durs: list[float] = []  # latența e pe rulare, nu suma pe intrare
@@ -2501,10 +2539,12 @@ def _evaluate_core(
                 "req_fail": integ_req_fail,
             }
             s_dict["required_min_linked"] = req_min_linked
+            s_dict["required_min_linked_field"] = req_min_linked_field
             if n > 0 and st.throttled_429_rows > 0:
                 s_dict["throttled_429_rate"] = st.throttled_429_rows / n
         notes = []
-        ln = link_note(n, linked_count, st.unlinked_examples, bool(s.link))
+        ln = link_note(n, linked_count, st.unlinked_examples, bool(s.link),
+                       sum(1 for i, e in zip(st.inp_arr, st.err_arr) if i < 0 and e) if linked_count < n else 0)
         if ln:
             notes.append(ln)
         if s.kind == "apify" and s.per_input and len(my_runs) > 1:
@@ -3038,6 +3078,7 @@ def _evaluate_core(
             sm.pop("integrity", None)
             sm.pop("fields_f3", None)
             sm.pop("required_min_linked", None)
+            sm.pop("required_min_linked_field", None)
             sm.pop("throttled_429_rate", None)
             if isinstance(sm.get("stability"), dict):
                 sm["stability"].pop("same_rows_between_repeats_ok", None)

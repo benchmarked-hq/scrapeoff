@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.3.0 (12 Dec 2026)
+
+Fixes from grading 39 real tools at a 5-minute limit: real rows called fake for a phrase in their text, honest rows of a page checker called fake, one item in two lists called a duplicate.
+
+- **Needs falseok 0.8** (`falseok>=0.8,<0.9`, was 0.7): rows are judged with the current rules, and `versions.falseok` in the report says which.
+- **The fill-rate cap names the field.** "required field fill rate under 90% over linked rows: at most C (lowest: salary 82%)": the old text is kept as the prefix.
+- **Fake rows: a block phrase mentioned by real text no longer makes the row fake.** A long text naming one phrase once past its opening is a mention; a strong phrase outside the title counts only when the row has no other long real text; a weak phrase on a row with other data counts only when it repeats across inputs; a row the scraper declares an error is an error row, not a fake one.
+- **A field empty in every row is a note, not a data issue** (`falseok_data`), as in falseok 0.8.1+: with no earlier run there is nothing it was emptied from.
+- **`timeout_s` defaults to 300 seconds** (was 900); `scrapeoff init` writes 300. An explicit value still wins.
+- **Rows that describe pages.** `[bench] rows_describe_pages = true` turns off the block-text scan and the hollow rule on rows (a page checker that answers "access denied" is right, not fake); `[bench] error_rows = { <field> = [<values>] }` declares error rows by value: they count against coverage, never as fake.
+- **Composite key.** `[bench] key = ["product_id", "list", "category"]`: rows are the same only when every part is equal, so one item in two lists is no longer a duplicate. A plain string works as before.
+- **Money spent and no rows:** the cost sub-grade says `CST:n/a (no rows)` instead of a figure per 1,000 rows.
+- **`speed_class` missing:** `run`, `report` and `measure` print one warning that there will be no speed letter; `measure` and `report` both read `speed_class` from the config.
+- **Unlinked error rows:** when every unlinked row is an error row, the warning says to put the input in them instead of suggesting a `link` rule.
+
 ## 3.2.0 (10 Dec 2026)
 
 Two gaps found grading our own Apify actors.
